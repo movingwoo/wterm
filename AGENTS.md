@@ -234,7 +234,9 @@ Keep `requirements-dev.txt` minimal. The suite deliberately drives the server ov
 
 ## Known issues
 
-- The WebKit workaround lives in `static/modules/webkit-ime.js`. Keep standard IME paths in
-  xterm.js. Browser event replay is covered in `tests/browser/ime.cjs`. Physical Mac, iPhone
-  and iPad keyboard confirmation remains open in `docs/release-checklist.md`.
-- Safari/WebKit has a Korean IME composition bug in the terminal input. It does not occur in other browsers; recommend Chrome/Firefox to affected users rather than trying to work around it in `static/app.js`.
+- Keep the WebKit workaround in `static/modules/webkit-ime.js` and standard composition in
+  xterm.js. A Korean keyboard can send printable jamo on `keydown` and `keypress` before
+  replacing a syllable in the textarea. Let the browser perform those edits and keep the
+  raw jamo out of xterm's key handlers. Cover both that sequence and key code 229 in
+  `tests/browser/ime.cjs`. Basic Safari typing checks are complete on MacBook, iPhone and
+  iPad. Include the Korean two-set on-screen keyboard in `docs/release-checklist.md` runs.
