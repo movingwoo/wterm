@@ -1,6 +1,6 @@
 # W-Term
 
-브라우저에서 Claude Code와 Codex를 원격 제어하는 내부망용 웹 터미널.
+SSH·SFTP·Claude Code·Codex·로컬 셸을 저장한 연결로 여는 내부망용 웹 터미널입니다.
 
 브라우저(xterm.js) ↔ FastAPI WebSocket ↔ PTY로 실행된 `claude`/`codex` CLI를 실시간으로 중계합니다.  
 노트북을 덮고 나가도 서버의 세션은 계속 돌고, 폰에서 다시 열면 화면이 그대로 이어집니다.
@@ -9,28 +9,44 @@
 > 반드시 내부 IP에만 바인딩하고 VPN/테일넷 같은 네트워크 경계 뒤에서만 운용해야 합니다.  
 > 자세한 내용은 [docs/security.md](docs/security.md).
 
+## 저장한 연결 사용하기
+
+1. **연결 추가**에서 SSH 또는 SFTP를 고릅니다. 새 서버의 호스트와 원격 사용자명을
+   입력하고 저장합니다. 이름을 비우면 접속 주소로 정해집니다.
+2. 목록에서 연결을 엽니다. 처음 보는 서버라면 관리자가 알려준 지문과 비교한 뒤
+   SSH는 `yes`, SFTP는 **승인하고 저장**으로 확인합니다. 인증 기본값인 **자동**은
+   W-Term 서버의 키와 에이전트를 먼저 사용하고 필요하면 비밀번호를 묻습니다.
+3. 같은 서버의 터미널과 파일을 함께 쓰려면 **⋯**에서 **복제**를 눌러 다른 방식으로
+   저장합니다. PC에서는 **분할**로 나란히 열고, 모바일에서는 탭을 전환합니다.
+
+**서버 관리**에서 수정한 주소는 공유하는 연결의 다음 새 접속부터 적용됩니다.
+기존 `projects.json` 항목은 **기존 프로젝트**에서 사용할 수 있습니다.
+[인증 설정과 검증 결과](docs/connections.md)를 참고하세요.
+
 ## 특징
 
+- **SFTP 파일 탭.** 폴더 이동, 업로드·다운로드, 전송 진행률과 취소를 지원합니다.
+  [전송 검증과 제약](docs/ssh-sftp-experiment.md)을 참고하세요.
 - **세션이 끊겨도 살아남음.** 연결이 끊기면 grace 기간 동안 프로세스를 보존했다가 재접속하면 화면을 그대로 복원합니다.
 - **한 프로젝트에서 Claude, Codex, 셸을 동시에.** 세 세션이 서로 독립적으로 유지됩니다.
 - **탭과 좌우 분할.** 여러 세션을 탭으로 열어두고, 큰 화면에서는 창을 좌우로 나눠 둘을 동시에 봅니다. 백그라운드 탭에 출력이 생기면 탭에 표시되고, 새로고침하면 보던 탭이 그대로 돌아옵니다(주소로 공유도 됩니다).
 - **터미널 버퍼 검색.** 검색 버튼이나 Ctrl+F(macOS는 ⌘F)로 현재 탭의 스크롤백을 찾고 이전·다음 결과로 이동합니다. 분할된 두 창은 각자 검색합니다.
-- **폰에서도 제대로.** 프로젝트 목록은 터미널 위에 서랍으로 열리고 세션을 고르면 자동으로 닫힙니다. 소프트 키보드에 없는 Esc·Tab·Ctrl·방향키를 키 바로 보내고, 터미널 글자는 12~20px에서 조절합니다.
+- **모바일 지원.** 연결 목록은 터미널 위에 서랍으로 열리고 탭을 고르면 자동으로 닫힙니다. 소프트 키보드에 없는 Esc·Tab·Ctrl·방향키를 키 바로 보내고, 터미널 글자는 12~20px에서 조절합니다.
 - **기다릴 때 알려줌.** Claude의 터미널 벨과 Codex의 OSC 9 알림을 받아 탭과 문서 제목에 표시하고, 허용했다면 브라우저 알림도 띄웁니다.
 - **시스템·라이트·다크 테마.** 기본은 운영체제 설정을 따르고, 열린 터미널의 ANSI 색까지 함께 바뀝니다.
 - **데스크톱 복사·붙여넣기.** macOS는 ⌘C/⌘V, Windows·Linux는 Ctrl+C/Ctrl+V를 씁니다. 선택이 없는 Ctrl+C는 그대로 실행 중인 명령을 중단합니다.
 - **이어하기 지원.** Claude의 `--resume`/`--continue`, Codex의 `resume`/`resume --last`.
 - **원격 프로젝트.** ssh로 닿는 호스트의 프로젝트도 같은 UI로 제어합니다.
 - **프로젝트별 실행 설정.** 프로젝트마다 Claude/Codex CLI 인자와 공통 환경변수를 지정하며 로컬·SSH 세션에 같은 방식으로 적용합니다.
-- **즉시 갱신되는 세션 상태.** 프로젝트 목록은 별도 상태 WebSocket으로 받아 세션 시작·종료를 폴링 지연 없이 반영합니다.
+- **실시간 동기화.** 저장한 서버와 연결, 기존 프로젝트, 세션 시작·종료 상태를 같은 WebSocket으로 모든 기기에 전송합니다.
 - **자체 HTTPS.** 앞단 웹서버 없이 직접 TLS를 종료하고, 인증서 갱신 시 세션을 죽이지 않고 무중단 리로드합니다.
 - **빌드 과정 없음.** xterm.js가 저장소에 내장돼 있어 오프라인에서도 그대로 뜹니다.
 
 ## 요구 사항
 
 - Python 3 (시스템 Python에 pip/venv가 없다는 전제로 아래에서 [uv](https://github.com/astral-sh/uv)를 사용)
-- 쓰려는 AI의 `claude` 및/또는 `codex` CLI가 PATH에 설치돼 있을 것
-- (원격 프로젝트) 서버 → 원격 호스트로의 키 기반 ssh 접속, 원격에도 AI CLI 설치
+- SSH 터미널은 W-Term 서버의 OpenSSH 클라이언트를 사용합니다. 파일 탭은 원격 서버에서 SFTP를 지원해야 합니다.
+- Claude·Codex를 사용할 때는 실행할 호스트의 PATH에 해당 CLI가 있어야 합니다. 원격 대화를 이어가려면 비대화식 SSH 키 인증이 필요합니다.
 - (Linux + Codex 샌드박스) `bubblewrap` 패키지와 비특권 user namespace 지원
 
 ## 설치
@@ -75,7 +91,7 @@ cp projects.example.json projects.json
 | `host`, `port` | O | 바인딩 주소와 1~65535 포트. 기본은 `127.0.0.1:8877`. loopback 밖의 TCP는 아래 안전 조건을 만족하지 않으면 기동 거부 |
 | `grace_seconds` | O | 0~86400초. 연결 해제 후 프로세스를 무손상 유지하고, 이후 SIGHUP → SIGTERM → SIGKILL 순으로 프로세스 그룹을 정리 |
 | `idle_seconds` | 선택 | 0~31536000초. 양쪽 방향 모두 이 시간 동안 조용한 세션을 종료. 기본 `0`(끔). 출력이 계속 나오는 자동 실행은 종료되지 않음 |
-| `projects` | O | 화이트리스트. `path`가 없는 로컬 프로젝트는 기동 시 제외됨 |
+| `projects` | 선택 | 기존 프로젝트 목록. 저장한 연결만 쓰면 빈 배열 사용 가능 |
 | `projects[].ssh` | 선택 | `user@host`. 지정하면 Claude/Codex/셸을 해당 원격 호스트에서 실행 |
 | `projects[].args` | 선택 | `claude`/`codex`별 CLI 전역 인자의 문자열 배열. 셸 문자열이 아니며 resume/continue 인자보다 앞에 적용. 옵션 종결자 `--`는 지정 불가 |
 | `projects[].env` | 선택 | 해당 프로젝트의 Claude/Codex/셸에 공통 적용할 환경변수 문자열 맵. `TERM`은 W-Term이 관리하므로 지정 불가 |
@@ -160,6 +176,7 @@ UDS 뒤에서 TLS를 종료하는 프록시는 이 검사에서 제외됩니다.
 ```
 projects.json         # 화이트리스트 + host/port/grace/TLS 설정 (gitignore됨)
 projects.example.json # 위 파일의 예시 템플릿
+data/connections.sqlite3 # 저장한 서버와 연결 (gitignore됨)
 THIRD_PARTY_NOTICES.md # vendored xterm.js와 addon의 버전·라이선스 고지
 start.sh / stop.sh    # 기동 / 정상 종료. pid는 서버가 logs/wterm.pid에 기록
 server/
@@ -168,6 +185,9 @@ server/
   auth.py             # 토큰·로그인 제한·열린 WebSocket 인증 폐기
   audit.py            # 감사 로그 정규화·throttling·90일 보관 handler
   project_status.py   # 프로젝트 스냅샷과 상태 WebSocket broadcast
+  connections.py      # 서버와 연결의 검증, SQLite 저장, 세션 대상 조회
+  sftp.py             # 파일 탭별 SFTP 연결과 청크 전송
+  host_keys.py        # SFTP 서버 지문 확인과 known_hosts 등록
   main.py             # FastAPI 라우트와 Origin/터미널 프로토콜, TLS/PID 조립
 static/
   index.html, app.js, style.css   # Vanilla JS + xterm.js UI
@@ -184,7 +204,7 @@ scripts/
 ## 테스트
 
 ```bash
-.venv/bin/python -m pip install -r requirements-dev.txt   # 최초 1회
+~/.local/bin/uv pip install -p .venv/bin/python -r requirements.txt -r requirements-dev.txt
 .venv/bin/python -m pytest
 ```
 
