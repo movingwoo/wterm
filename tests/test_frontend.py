@@ -4,6 +4,7 @@
 틀리면 화면을 보기 전에도 확정적으로 실패하므로 소스 수준에서 먼저 잡는다.
 """
 
+import re
 from pathlib import Path
 
 
@@ -44,7 +45,7 @@ def test_project_sidebar_is_an_es_module_boundary():
     assert 'from "./modules/project-sidebar.js"' in app
     assert "export function createProjectSidebar" in sidebar
     assert "endingKeys" in sidebar
-    assert 'className = "agent-row"' in sidebar
+    assert 'className = "shell-row"' in sidebar
 
 
 def test_theme_and_key_bar_are_es_module_boundaries():
@@ -60,6 +61,7 @@ def test_theme_and_key_bar_are_es_module_boundaries():
     assert 'const storageKey = "wterm.terminal.fontSize"' in key_bar
 
 
-def test_remote_history_failure_does_not_auto_reconnect():
-    app = (ROOT / "static" / "app.js").read_text()
-    assert "ev.code === 4410" in app
+def test_connection_editor_offers_only_shell_and_file_methods():
+    index = (ROOT / "static" / "index.html").read_text()
+    assert re.findall(r'name="method" value="([^"]+)"', index) == ["ssh", "sftp", "shell"]
+    assert 'name="start"' not in index

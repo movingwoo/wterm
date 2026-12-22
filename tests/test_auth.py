@@ -49,7 +49,8 @@ def test_login_flow_and_project_list(start_server):
     (demo,) = projects.json()
     assert demo["name"] == "demo"
     assert demo["ssh"] is None
-    assert (demo["live"], demo["codex_live"], demo["shell_live"]) == (False, False, False)
+    assert demo["shell_live"] is False
+    assert set(demo) == {"name", "path", "ssh", "shell_live"}
 
 
 def test_logout_revokes_token_server_side(start_server):

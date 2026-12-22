@@ -1,6 +1,6 @@
 /* 저장한 연결의 편집과 공유 서버 관리. 서버/연결을 함께 추가할 때도 POST 한 번으로 저장한다. */
 export const methodLabel = {
-  ssh: "SSH", sftp: "SFTP", claude: "Claude", codex: "Codex", shell: "로컬 셸",
+  ssh: "SSH", sftp: "SFTP", shell: "로컬 셸",
 };
 
 export const agentFor = row => row.method === "ssh" ? "shell" : row.method;
@@ -33,7 +33,7 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
   const actions = dialog.querySelector("#editor-actions");
   const connection = dialog.querySelector("#connection-fields");
   const server = dialog.querySelector("#server-fields");
-  const launch = dialog.querySelector("#start-fields");
+  const path = dialog.querySelector("#path-fields");
   const error = dialog.querySelector("#editor-error");
   const hint = dialog.querySelector("#editor-hint");
   const footer = dialog.querySelector("footer");
@@ -63,45 +63,20 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     actions.replaceChildren();
     actions.hidden = next !== "actions" && next !== "servers";
     visible(connection, next === "connection");
-    visible(launch, next === "connection");
+    visible(path, next === "connection");
     visible(server, next === "server");
     footer.hidden = !actions.hidden;
     if (!dialog.open) dialog.showModal();
     dialog.scrollTop = 0;
   }
 
-  function update(changed = "") {
-    const method = fields.method.value;
-    const ai = method === "claude" || method === "codex";
-    const local = method === "shell";
-    const picker = fields.server;
-    const servers = getCatalog().servers;
+  function update() {
     if (mode === "connection") {
-      const previous = picker.value;
-      picker.replaceChildren();
-      if (ai || local) picker.add(new Option("로컬 · W-Term 서버", ""));
-      for (const item of servers) {
-        picker.add(new Option(item.name + " · " + destination(item), item.id));
-      }
-      picker.add(new Option("＋ 새 서버 등록", "new"));
-      if (local || (ai && changed === "method" && previous === "new" && !fields.host.value && !fields.serverName.value)) {
-        picker.value = "";
-      } else if ([...picker.options].some(o => o.value === previous)) picker.value = previous;
-      visible(picker.parentElement, !local);
-      visible(server, !local && picker.value === "new");
-      fields.label.required = local || picker.value === "";
-      visible(fields.start.parentElement, ai);
-      const remote = servers.find(s => s.id === picker.value);
-      const password = (server.hidden ? remote?.auth : fields.auth.value) === "password";
-      fields.start.disabled = ai && password;
-      if (fields.start.disabled) fields.start.value = "attach";
-      if (ai && password) {
-        note("비밀번호 인증에서는 원격 대화 기록을 미리 조회할 수 없어 새 세션으로 시작합니다.");
-      } else if (ai && picker.value && fields.start.value !== "attach") {
-        note("원격 대화를 이어가려면 먼저 SSH로 서버 지문을 승인하고 키로 로그인할 수 있어야 합니다.");
-      } else {
-        note(editing?.live ? "현재 세션은 유지됩니다. 변경한 설정은 다음 새 접속부터 적용됩니다." : "");
-      }
+      const local = fields.method.value === "shell";
+      visible(fields.server.parentElement, !local);
+      visible(server, !local && fields.server.value === "new");
+      fields.label.required = local;
+      note(editing?.live ? "현재 세션은 유지됩니다. 변경한 설정은 다음 새 접속부터 적용됩니다." : "");
     }
     visible(fields.identity.parentElement, fields.auth.value === "key");
     dialog.querySelector("#auto-auth-hint").hidden = fields.auth.value !== "auto";
@@ -131,9 +106,11 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     form.querySelector(".method-picker").disabled = !!editing?.live;
     fields.label.value = row ? row.name + (duplicate ? " 복사본" : "") : "";
     fields.path.value = row?.path || "";
-    fields.start.value = ["claude", "codex"].includes(row?.method) ? row.start : "continue";
     fields.server.replaceChildren();
-    update();
+    for (const item of getCatalog().servers) {
+      fields.server.add(new Option(item.name + " · " + destination(item), item.id));
+    }
+    fields.server.add(new Option("＋ 새 서버 등록", "new"));
     if (row?.server_id) fields.server.value = row.server_id;
     update();
     fields.label.focus();
@@ -167,9 +144,6 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     const method = fields.method.value;
     const row = { name: fields.label.value.trim(), method, path: fields.path.value };
     if (!row.name && !fields.label.required) row.name = connectionName();
-    if (["claude", "codex"].includes(method)) {
-      row.start = fields.start.disabled ? "attach" : fields.start.value;
-    }
     if (method !== "shell") {
       if (fields.server.value === "new") row.server = serverData();
       else row.server_id = fields.server.value || null;
@@ -261,7 +235,7 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     if (!saving) close();
   };
   form.onchange = event => {
-    if (["method", "server", "auth", "start"].includes(event.target.name)) update(event.target.name);
+    if (["method", "server", "auth"].includes(event.target.name)) update();
   };
   form.oninput = event => {
     if (["host", "user", "port", "serverName"].includes(event.target.name)) suggestNames();

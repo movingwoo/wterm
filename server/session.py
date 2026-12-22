@@ -1,4 +1,4 @@
-"""PTY 기반 Claude Code 세션 관리.
+"""PTY 기반 로컬 및 SSH 셸 세션 관리.
 
 - 프로젝트(cwd)당 최대 1개의 라이브 세션을 유지한다 (온디맨드).
 - WebSocket이 끊겨도 유예 시간(grace_seconds) 동안 프로세스를 유지하고,
@@ -17,7 +17,6 @@ import json
 import os
 import pty
 import pwd
-import re
 import shlex
 import signal
 import struct
@@ -25,12 +24,9 @@ import termios
 import time
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
-from enum import Enum
 from collections.abc import Callable
-from pathlib import Path
 from typing import AsyncIterator, Awaitable
 
-from anyio import to_thread
 from fastapi import WebSocket
 
 from .config import SSHOptions
@@ -48,7 +44,6 @@ READ_CHUNK = 65536
 OUTPUT_HIGH_WATERMARK = 1024 * 1024
 OUTPUT_LOW_WATERMARK = 512 * 1024
 OUTBOUND_CLOSE_TIMEOUT = 3.0
-CODEX_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
 SIGTERM_WAIT = 10  # 종료 시그널 에스컬레이션 전체 예산(초). stop.sh의 20초 대기가
                    # 이 값 + SIGKILL 회수를 감안한 것이라 늘리면 그쪽도 같이 봐야 한다.
 SIGHUP_WAIT = 2    # 그 예산 중 SIGHUP에 주는 몫. 나머지가 SIGTERM 몫이 된다.
@@ -61,14 +56,6 @@ IDLE_MIN_SLEEP = 0.5  # 남은 시간이 0에 가까울 때 바쁜 루프가 되
 # 사용자가 명시적으로 끝낸 세션. 4408과 같은 이유로 별도 코드다 — 평범한 단절로
 # 보이면 app.js의 자동 재연결이 방금 종료한 세션을 곧바로 새로 띄운다.
 ENDED_CLOSE_CODE = 4409
-
-# 원격 기록 확인 실패. 새 프로세스로 조용히 폴백하면 사용자가 원래 이어야 할
-# 대화를 놓치므로 이 연결은 닫고 명시적인 재시도를 요구한다.
-HISTORY_CHECK_CLOSE_CODE = 4410
-
-REMOTE_HISTORY_TIMEOUT = 10.0
-
-CLAUDE_PROJECTS_DIR = Path.home() / ".claude" / "projects"
 
 
 def login_shell() -> str:
@@ -88,157 +75,6 @@ def login_shell() -> str:
         return "/bin/sh"
 
 
-def munge_cwd(cwd: str) -> str:
-    """Claude Code가 ~/.claude/projects/ 하위 디렉터리명으로 쓰는 경로 변환."""
-    return re.sub(r"[^A-Za-z0-9]", "-", cwd)
-
-
-def latest_session_id(cwd: str) -> str | None:
-    """해당 cwd의 가장 최근 Claude Code 세션 ID를 조회한다."""
-    project_dir = CLAUDE_PROJECTS_DIR / munge_cwd(cwd)
-    if not project_dir.is_dir():
-        return None
-    jsonls = sorted(
-        project_dir.glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True
-    )
-    return jsonls[0].stem if jsonls else None
-
-
-# Codex 세션 파일은 ~/.codex/sessions 아래에 쌓이기만 하는 구조다. 프로젝트마다
-# 전체를 rglob으로 훑으면 프로젝트 상태 한 번이 O(파일 수 × 프로젝트 수)가 되고,
-# 상태 채널은 외부에서 생긴 기록도 잡기 위해 주기적으로 이를 갱신한다 — 시간이
-# 지날수록 느려지는 형태다. 게다가
-# 동기 파일 I/O라 그동안 살아있는 모든 PTY 세션의 입출력이 멎는다(argon2 검증을
-# 스레드로 뺀 것과 정확히 같은 이유의 문제다).
-#
-# 그래서 세 가지를 함께 한다: 한 번의 스캔으로 cwd 집합을 통째로 만들고(프로젝트
-# 수와 무관해진다), 결과를 상태 재검사 주기만큼 캐시하고, 스캔 자체는
-# 스레드에서 돌린다. 대가는 방금 생긴 기록이 최대 CODEX_CACHE_TTL초 늦게 보이는
-# 것인데, 그 사이 그 세션은 라이브라 재접속 경로를 타므로 기록 조회에 닿지 않는다.
-CODEX_CACHE_TTL = 30.0
-
-_codex_cwds: set[str] = set()
-_codex_scanned_at = float("-inf")
-_codex_scan_lock = asyncio.Lock()  # 상태 조회가 겹칠 때 같은 스캔을 두 번 돌리지 않는다
-
-
-def _scan_codex_cwds() -> set[str]:
-    """세션 메타데이터 첫 줄에서 cwd를 모은다. 동기 함수 — 스레드에서 부를 것."""
-    cwds: set[str] = set()
-    if not CODEX_SESSIONS_DIR.is_dir():
-        return cwds
-    for path in CODEX_SESSIONS_DIR.rglob("*.jsonl"):
-        try:
-            with path.open(encoding="utf-8") as f:
-                meta = json.loads(f.readline())
-        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-            continue
-        # 첫 줄이 유효한 JSON이라고 해서 객체라는 보장은 없다 ("5"도 JSON이다).
-        if not isinstance(meta, dict) or meta.get("type") != "session_meta":
-            continue
-        payload = meta.get("payload")
-        if isinstance(payload, dict) and isinstance(payload.get("cwd"), str):
-            cwds.add(payload["cwd"])
-    return cwds
-
-
-async def has_codex_history(cwd: str) -> bool:
-    """해당 cwd에 Codex 대화 기록이 있는지. 결과는 CODEX_CACHE_TTL초 캐시된다."""
-    global _codex_cwds, _codex_scanned_at
-    async with _codex_scan_lock:
-        if time.monotonic() - _codex_scanned_at >= CODEX_CACHE_TTL:
-            _codex_cwds = await to_thread.run_sync(_scan_codex_cwds)
-            _codex_scanned_at = time.monotonic()
-    return cwd in _codex_cwds
-
-
-class HistoryState(Enum):
-    PRESENT = "present"
-    ABSENT = "absent"
-    ERROR = "error"
-
-
-async def _reap_subprocess(proc: asyncio.subprocess.Process) -> None:
-    """timeout/cancel된 조회 subprocess를 확실히 거둔다."""
-    if proc.returncode is not None:
-        return
-    try:
-        proc.terminate()
-    except ProcessLookupError:
-        pass
-    try:
-        await asyncio.wait_for(proc.wait(), 1.0)
-        return
-    except asyncio.TimeoutError:
-        pass
-    try:
-        proc.kill()
-    except ProcessLookupError:
-        pass
-    await proc.wait()
-
-
-async def remote_has_history(
-    ssh: str, cwd: str, agent: str = "claude", transport: SSHOptions | None = None
-) -> HistoryState:
-    """원격 호스트에 해당 cwd의 Claude/Codex 세션 기록이 있는지 확인한다.
-
-    비대화식 확인이므로 BatchMode와 StrictHostKeyChecking을 쓴다. 인증/호스트키/
-    네트워크/원격 명령 실패는 기록 없음과 구분한다. ConnectTimeout은 연결 단계만
-    덮으므로 subprocess 전체에도 별도 timeout을 둔다.
-    """
-    if transport and not cwd.startswith("/"):
-        # 홈 경로는 원격에서만 알 수 있다. 조회 실패(2)를 기록 없음(1)과 구분한다.
-        check_cmd = f"cd {shlex.quote('./' + cwd)} || exit 2; "
-        if agent == "codex":
-            check_cmd += (
-                r"""escaped=$(pwd -P | sed 's/["\\]/\\&/g') || exit 2; """
-                '[ -d ~/.codex/sessions ] || exit 1; '
-                r"""grep -rlF -m1 -- '"cwd":"'"$escaped"'"' ~/.codex/sessions >/dev/null 2>&1"""
-            )
-        else:
-            check_cmd += (
-                r"""key=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g') || exit 2; """
-                'set -- ~/.claude/projects/"$key"/*.jsonl; [ -e "$1" ]'
-            )
-    elif agent == "codex":
-        needle = json.dumps({"cwd": cwd}, ensure_ascii=False, separators=(",", ":"))[1:-1]
-        check_cmd = (
-            "[ -d ~/.codex/sessions ] || exit 1; "
-            f"grep -rlF -m1 -- {shlex.quote(needle)} ~/.codex/sessions "
-            ">/dev/null 2>&1"
-        )
-    else:
-        check_cmd = (
-            f"set -- ~/.claude/projects/{munge_cwd(cwd)}/*.jsonl; "
-            '[ -e "$1" ]'
-        )
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=5", *(transport.flags(interactive=False) if transport else ()), ssh,
-            check_cmd,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-    except OSError:
-        return HistoryState.ERROR
-    try:
-        returncode = await asyncio.wait_for(proc.wait(), REMOTE_HISTORY_TIMEOUT)
-    except asyncio.TimeoutError:
-        await _reap_subprocess(proc)
-        return HistoryState.ERROR
-    except asyncio.CancelledError:
-        await asyncio.shield(_reap_subprocess(proc))
-        raise
-    if returncode == 0:
-        return HistoryState.PRESENT
-    if returncode == 1:
-        return HistoryState.ABSENT
-    return HistoryState.ERROR
-
-
 @dataclass
 class _Outbound:
     kind: str
@@ -247,7 +83,7 @@ class _Outbound:
 
 
 class Session:
-    """하나의 claude PTY 프로세스와 그에 붙은 WebSocket을 관리한다."""
+    """하나의 셸 PTY 프로세스와 그에 붙은 WebSocket을 관리한다."""
 
     def __init__(
         self,
@@ -255,9 +91,7 @@ class Session:
         cwd: str,
         grace_seconds: int,
         ssh: str | None = None,
-        agent: str = "claude",
         idle_seconds: int = 0,
-        command_args: list[str] | None = None,
         project_env: dict[str, str] | None = None,
         state_changed: Callable[[], None] | None = None,
         grace_expired: Callable[["Session"], Awaitable[None]] | None = None,
@@ -270,8 +104,6 @@ class Session:
         self.idle_seconds = idle_seconds
         self.ssh = ssh
         self.transport = transport
-        self.agent = agent  # "claude" | "codex" | "shell"
-        self.command_args = list(command_args or ())
         self.project_env = dict(project_env or {})
         self._state_changed = state_changed
         self._grace_expired = grace_expired
@@ -312,44 +144,12 @@ class Session:
 
     # ── 프로세스 수명 주기 ────────────────────────────────────────────
 
-    def _agent_cmd(self, extra_args: list[str] | None) -> list[str]:
-        """에이전트 실행 인자. 알림 채널을 이 세션에 한해 못박는다.
-
-        두 CLI 모두 기본 설정으로는 wterm 안에서 알림을 **아무것도** 내보내지
-        않는다. 알림이 없으면 다른 탭을 보는 동안 세션이 권한 프롬프트에서
-        멈춘 것을 알 방법이 없고, 그건 이 도구의 용도("덮고 나갔다 돌아온다")가
-        걸린 문제다.
-
-        - Claude: 기본값 `auto`는 TERM_PROGRAM으로 채널을 고른다 —
-          Apple_Terminal/iTerm/kitty/ghostty가 아니면 "방법 없음"이 되어 조용하다.
-          PTY에는 TERM_PROGRAM이 없으니 항상 그쪽이다. xterm.js가 벨로 알아듣는
-          것은 terminal_bell(`\\a`) 하나뿐이라 그것으로 고정한다.
-        - Codex: `tui.notifications`가 꺼져 있는 것이 기본이다. 켜면 OSC 9로
-          내보내는데, 그건 벨이 아니라 OSC 문자열이라 app.js가 따로 받는다.
-
-        사용자의 전역 설정을 건드리지 않고 이 프로세스에만 준다 — 다른 터미널에서
-        쓰는 claude/codex의 동작은 그대로여야 한다. 이 플래그가 만들어내는 것은
-        wterm의 PTY로 나가는 바이트 하나뿐이고, 그것을 알림으로 띄울지는 이미
-        브라우저 쪽 권한과 사이드바의 "알림 켜기"가 정하고 있다.
-        """
-        notify: list[str] = []
-        if self.agent == "claude":
-            notify = ["--settings", '{"preferredNotifChannel":"terminal_bell"}']
-        elif self.agent == "codex":
-            notify = ["-c", "tui.notifications=true"]
-        # 프로젝트 옵션은 resume/continue 서브커맨드보다 앞에 와야 하고, 알림 옵션은
-        # 그 뒤에 와야 한다. 같은 설정이 중복될 때 대부분의 CLI는 마지막 값을 쓰므로
-        # 이 순서가 projects.json의 인자로 알림 불변조건을 끄지 못하게 한다.
-        return [self.agent, *self.command_args, *notify, *(extra_args or [])]
-
-    def _command(self, extra_args: list[str] | None = None) -> list[str]:
+    def _command(self) -> list[str]:
         """로컬/SSH 실행 argv를 만든다. 원격 셸 문자열의 인코딩은 여기 한 곳뿐이다."""
         if self.ssh is not None:
             # 원격 셸은 로컬 $SHELL 경로가 원격 머신에 존재한다는 보장이 없으므로
             # bash로 고정한다.
-            base_cmd = (
-                ["bash", "-l"] if self.agent == "shell" else self._agent_cmd(extra_args)
-            )
+            base_cmd = ["bash", "-l"]
             if self.project_env:
                 # ssh의 로컬 프로세스 환경을 바꿔도 서버 설정에 따라 원격으로 전달되지
                 # 않는다. env argv를 원격 명령에 명시하고 shlex.join으로 값 전체를 한 번
@@ -359,30 +159,20 @@ class Session:
             # -t: 원격에 TTY 강제 할당. resize(SIGWINCH)·시그널은 ssh가 중계하고,
             # ssh가 끊기면(grace 만료 포함) 원격 프로세스는 SIGHUP으로 정리된다.
             # BatchMode는 쓰지 않는다 — 패스워드/호스트키 프롬프트를 터미널에서 처리 가능.
-            transport = getattr(self, "transport", None)
+            transport = self.transport
             flags = transport.flags() if transport else []
-            if transport and self.agent == "shell" and self.cwd == "." and not self.project_env:
+            if transport and self.cwd == "." and not self.project_env:
                 return ["ssh", "-t", *flags, self.ssh]
             cwd = "./" + self.cwd if transport and not self.cwd.startswith("/") else self.cwd
             remote_cmd = f"cd {shlex.quote(cwd)} && exec {shlex.join(base_cmd)}"
-            if self.agent != "shell":
-                # bash -lc: 비대화식 ssh는 ~/.profile을 안 읽어 ~/.local/bin 등이
-                # PATH에 없으므로 로그인 셸로 감싸 claude를 찾게 한다.
-                # (셸 모드는 bash -l 자체가 로그인 셸이라 불필요)
-                remote_cmd = f"exec bash -lc {shlex.quote(remote_cmd)}"
-            cmd = ["ssh", "-t", *flags, self.ssh, remote_cmd]
-        else:
-            # 로컬 셸은 사용자의 로그인 셸(macOS 기본값 zsh, 리눅스는 배포판마다
-            # 다름)을 존중한다.
-            cmd = (
-                [login_shell(), "-l"]
-                if self.agent == "shell"
-                else self._agent_cmd(extra_args)
-            )
-        return cmd
+            return ["ssh", "-t", *flags, self.ssh, remote_cmd]
 
-    def spawn(self, extra_args: list[str] | None = None) -> None:
-        cmd = self._command(extra_args)
+        # 로컬 셸은 사용자의 로그인 셸(macOS 기본값 zsh, 리눅스는 배포판마다
+        # 다름)을 존중한다.
+        return [login_shell(), "-l"]
+
+    def spawn(self) -> None:
+        cmd = self._command()
 
         pid, master_fd = pty.fork()  # 자식은 setsid + PTY를 제어 터미널로 가짐
         if pid == 0:  # 자식 프로세스
@@ -756,7 +546,7 @@ class Session:
     # ── 유휴 종료 ────────────────────────────────────────────────────
     #
     # grace는 연결이 끊겨야 도는 타이머라, 탭을 열어둔 채 잊은 세션은 잡지 못한다.
-    # 그 세션은 사람이 다시 볼 때까지 무기한 살면서 자격증명이 붙은 claude 프로세스를
+    # 그 세션은 사람이 다시 볼 때까지 무기한 살면서 자격증명이 붙은 셸 프로세스를
     # 계속 물고 있다.
     #
     # 활동은 **양방향 트래픽**으로 센다: 클라이언트 입력, PTY 출력, 그리고 재접속.
@@ -829,7 +619,7 @@ class Session:
         """PTY master fd에 입력을 쓴다. 넘쳐서 버렸으면 True를 반환한다.
 
         master_fd는 non-blocking이라 os.write()가 부분 쓰기(반환값 < len)로
-        끝나거나 EAGAIN(BlockingIOError)을 던질 수 있다 (claude가 stdin을
+        끝나거나 EAGAIN(BlockingIOError)을 던질 수 있다 (자식 프로세스가 stdin을
         읽지 못할 만큼 출력 처리에 바쁠 때 등). 반환값을 무시하고 예외를
         삼키기만 하면 한글처럼 문자당 여러 바이트(UTF-8 3바이트)인 입력이
         중간에 잘려 깨진다 — 못 쓴 나머지는 버퍼에 남겨두고 add_writer로
@@ -919,7 +709,7 @@ class SessionManager:
 
     @asynccontextmanager
     async def transition(self, session_key: str) -> AsyncIterator[None]:
-        """한 세션 키의 판정/history/종료/기동/등록을 직렬화한다."""
+        """한 세션 키의 판정/종료/기동/등록을 직렬화한다."""
         async with self._lock_for(session_key):
             yield
 
@@ -938,59 +728,28 @@ class SessionManager:
             return None
         return s
 
-    async def start(
+    def start_locked(
         self,
         project_name: str,
         cwd: str,
-        extra_args: list[str] | None = None,
         ssh: str | None = None,
-        agent: str = "claude",
-        command_args: list[str] | None = None,
-        project_env: dict[str, str] | None = None,
-    ) -> Session:
-        """새 claude/셸 프로세스를 기동한다. 같은 키의 라이브 세션이 있으면 먼저 종료한다."""
-        async with self.transition(project_name):
-            return await self.start_locked(
-                project_name, cwd, extra_args, ssh, agent, command_args, project_env
-            )
-
-    async def start_locked(
-        self,
-        project_name: str,
-        cwd: str,
-        extra_args: list[str] | None = None,
-        ssh: str | None = None,
-        agent: str = "claude",
-        command_args: list[str] | None = None,
         project_env: dict[str, str] | None = None,
         transport: SSHOptions | None = None,
     ) -> Session:
         """transition(project_name)을 이미 잡은 호출자가 쓰는 기동 경로."""
-        existing = self.get_live(project_name)
-        if existing is not None:
-            existing.cancel_grace()
-            ws = existing.websocket
-            existing.websocket = None
-            if ws is not None:
-                await existing._stop_outbound_writer(ws)
-                try:
-                    await ws.close(code=4000, reason="새 세션으로 교체됨")
-                except Exception:
-                    pass
-            await existing.terminate()
-            if self.sessions.get(project_name) is existing:
-                del self.sessions[project_name]
+        if self.get_live(project_name) is not None:
+            raise RuntimeError("실행 중인 셸 세션을 교체할 수 없습니다.")
 
         session = Session(
             project_name, cwd, self.grace_seconds,
-            ssh=ssh, agent=agent, idle_seconds=self.idle_seconds,
+            ssh=ssh, idle_seconds=self.idle_seconds,
             transport=transport,
-            command_args=command_args, project_env=project_env,
+            project_env=project_env,
             state_changed=self._state_changed,
             grace_expired=lambda expired: self._expire_grace(project_name, expired),
             idle_expired=lambda expired: self._expire_idle(project_name, expired),
         )
-        session.spawn(extra_args)
+        session.spawn()
         self.sessions[project_name] = session
         if self._state_changed is not None:
             self._state_changed()
@@ -1013,7 +772,7 @@ class SessionManager:
             return True
 
     async def _expire_grace(self, project_name: str, session: Session) -> None:
-        """grace 만료와 reconnect/end/new를 같은 키 lock에서 선형화한다."""
+        """grace 만료와 재접속/종료/기동를 같은 키 lock에서 선형화한다."""
         async with self.transition(project_name):
             if self.sessions.get(project_name) is not session:
                 return
@@ -1024,7 +783,7 @@ class SessionManager:
                 del self.sessions[project_name]
 
     async def _expire_idle(self, project_name: str, session: Session) -> None:
-        """idle 종료도 attach/new/end와 같은 키 lock에서 선형화한다."""
+        """idle 종료도 접속/기동/종료와 같은 키 lock에서 선형화한다."""
         async with self.transition(project_name):
             if self.sessions.get(project_name) is not session or not session.alive:
                 return

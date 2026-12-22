@@ -15,18 +15,14 @@ projects.json 예시:
     {
       "name": "wterm",
       "path": "/app/wterm",
-      "args": {
-        "claude": ["--model", "your-claude-model"],
-        "codex": ["--model", "your-codex-model"]
-      },
       "env": {"WTERM_PROJECT": "wterm"}
     },
     {"name": "원격예시", "path": "/home/user/foo", "ssh": "user@100.x.x.x"}
   ]
 }
 
-"ssh"가 있으면 해당 호스트에서 `ssh -t`로 claude를 실행한다 (키 기반 접속 권장,
-원격에 claude CLI 설치 필요). path는 원격 머신 기준 경로라 로컬 존재 검증을 건너뛴다.
+"ssh"가 있으면 해당 호스트에 로그인 셸을 연다. path는 원격 머신 기준 경로라
+로컬 존재 검증을 건너뛴다.
 
 "idle_seconds"가 양수면 그 시간 동안 **양방향 트래픽이 전혀 없는** 세션을 종료한다
 (0 = 끔, 기본값). grace_seconds는 연결이 끊겨야 도는 타이머라 탭을 열어둔 채 잊은
@@ -66,7 +62,6 @@ from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "projects.json"
-PROJECT_ARG_AGENTS = frozenset(("claude", "codex"))
 ENV_NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 PORT_MAX = 65535
 GRACE_SECONDS_MAX = 24 * 60 * 60
@@ -87,11 +82,8 @@ class SSHOptions:
             "password": "password,keyboard-interactive",
         }[self.auth]
 
-    def flags(self, *, interactive: bool = True) -> list[str]:
-        # 기록 조회는 호출자가 BatchMode=yes, StrictHostKeyChecking=yes를 강제한다.
-        flags = ["-o", "ForwardAgent=no"]
-        if interactive:
-            flags.extend(["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=ask"])
+    def flags(self) -> list[str]:
+        flags = ["-o", "ForwardAgent=no", "-o", "BatchMode=no", "-o", "StrictHostKeyChecking=ask"]
         if self.port:
             flags.extend(["-p", str(self.port)])
         flags.extend(["-o", "PreferredAuthentications=" + self.preferred_auth])
@@ -104,16 +96,10 @@ class SSHOptions:
 class Project:
     name: str
     path: str
-    ssh: str | None = None  # "user@host" — 지정 시 원격 호스트에서 claude 실행
-    # CLI 전역 옵션. resume/continue 서브커맨드보다 앞에 놓인다.
-    args: dict[str, list[str]] = field(default_factory=dict)
-    # 로컬/원격과 에이전트/셸에 똑같이 적용하는 프로젝트 환경.
+    ssh: str | None = None  # "user@host" — 지정 시 원격 호스트에서 셸 실행
+    # 로컬 및 원격 셸에 똑같이 적용하는 프로젝트 환경.
     env: dict[str, str] = field(default_factory=dict)
     transport: SSHOptions | None = None
-
-    def args_for(self, agent: str) -> list[str]:
-        """세션이 자기 사본을 갖도록 새 리스트를 돌려준다."""
-        return list(self.args.get(agent, ()))
 
 
 @dataclass
@@ -143,16 +129,12 @@ class Config:
         return None
 
 
-def _project_args(raw: object, project_name: str) -> dict[str, list[str]]:
+def _validate_legacy_args(raw: object, project_name: str) -> None:
+    """이전 설정의 형식만 확인한다. 실행 인자를 보관하거나 셸에 전달하지 않는다."""
     if raw is None:
-        return {}
-    if not isinstance(raw, dict):
-        raise ValueError(f"프로젝트 {project_name!r}: args는 객체여야 함")
-    unknown = set(raw) - PROJECT_ARG_AGENTS
-    if unknown:
-        names = ", ".join(sorted(map(str, unknown)))
-        raise ValueError(f"프로젝트 {project_name!r}: 지원하지 않는 args 대상: {names}")
-    result: dict[str, list[str]] = {}
+        return
+    if not isinstance(raw, dict) or raw.keys() - {"claude", "codex"}:
+        raise ValueError(f"프로젝트 {project_name!r}: 잘못된 이전 args 설정")
     for agent, values in raw.items():
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             raise ValueError(
@@ -161,10 +143,7 @@ def _project_args(raw: object, project_name: str) -> dict[str, list[str]]:
         if any("\0" in value for value in values):
             raise ValueError(f"프로젝트 {project_name!r}: 실행 인자에 NUL을 넣을 수 없음")
         if "--" in values:
-            # 이 뒤의 강제 알림 옵션과 resume/continue를 위치 인자로 바꿔 버린다.
             raise ValueError(f"프로젝트 {project_name!r}: args에 옵션 종결자 --를 넣을 수 없음")
-        result[agent] = list(values)
-    return result
 
 
 def _project_env(raw: object, project_name: str) -> dict[str, str]:
@@ -315,19 +294,19 @@ def load_config() -> Config:
         ):
             raise ValueError(f"프로젝트 {name!r}: ssh는 비어 있지 않은 문자열이어야 함")
         ssh = ssh_value.strip() if isinstance(ssh_value, str) else None
-        args = _project_args(item.get("args"), name)
+        _validate_legacy_args(item.get("args"), name)
         env = _project_env(item.get("env"), name)
         if ssh is not None:
             # 원격 경로는 로컬에 없으므로 존재 검증 없이 그대로 사용
             projects.append(
-                Project(name=name, path=project_path, ssh=ssh, args=args, env=env)
+                Project(name=name, path=project_path, ssh=ssh, env=env)
             )
             continue
         path = Path(project_path).resolve()
         if not path.is_dir():
             print(f"[config] 경고: 디렉터리가 없어 제외함: {path}")
             continue
-        projects.append(Project(name=name, path=str(path), args=args, env=env))
+        projects.append(Project(name=name, path=str(path), env=env))
 
     tls_enabled = bool(certfile and keyfile)
     if uds is None and not _is_loopback_host(host) and not allow_insecure_tcp:

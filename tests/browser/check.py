@@ -74,15 +74,6 @@ def test_browser(suite, start_server, repo_copy):
         ).replace("AUTH_RECHECK_INTERVAL = 30.0", "AUTH_RECHECK_INTERVAL = 0.1"))
     with loopback_ssh() as (data, cfg):
         (data / "새 폴더").mkdir()
-        for agent in ("claude", "codex"):
-            stub = data.parent / agent
-            stub.write_text(
-                "#!/bin/sh\n"
-                "stty -echo\n"
-                "printf 'READY-CLI\\n'\n"
-                "while IFS= read -r line; do printf 'PTY<%s>\\n' \"$line\"; done\n"
-            )
-            stub.chmod(0o700)
         cfg["projects"].append({"name": "local", "path": str(data)})
         server = start_server(**cfg)
 

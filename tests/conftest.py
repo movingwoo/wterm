@@ -167,7 +167,7 @@ def start_server(repo_copy, project_dir):
     """서버를 띄우는 팩토리. 테스트가 끝나면 전부 내린다.
 
     `**overrides`는 그대로 projects.json에 반영된다. `env`로 서버 프로세스의
-    환경변수를 덮어쓸 수 있고(PATH에서 claude를 지우는 등), 값이 None이면 그
+    환경변수를 덮어쓸 수 있고(임시 SSH 설정을 쓰는 등), 값이 None이면 그
     변수를 아예 지운다 — $SHELL이 없는 데몬 환경을 재현할 때 쓴다.
     """
     started: list[ServerHandle] = []

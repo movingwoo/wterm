@@ -4,13 +4,41 @@
 
 ```bash
 ./start.sh   # 기동 (기동 실패 시 로그와 함께 알림)
-./stop.sh    # 정상 종료 (자식 Claude/Codex/셸 세션까지 정리)
+./stop.sh    # 정상 종료 (자식 셸 세션까지 정리)
 ```
 
 감시자(launchd/systemd)를 설치했다면 `start.sh`가 **감시자를 통해** 띄우므로 root가
 필요하다 — `./stop.sh && sudo ./start.sh`. 직접 띄우면 감시자 밖 프로세스가 되어
 크래시해도 되살아나지 않고 환경도 유닛과 달라지기 때문에, 조용히 그쪽으로 빠지지 않고
 명령을 안내하고 멈춘다.
+
+## 연결 DB 업데이트
+
+처음 기동할 때 서비스가 `data/connections.sqlite3`의 스키마를 버전 2로 갱신한다.
+기존 Claude·Codex 연결은 서버가 있으면 SSH, 없으면 로컬 셸로 바뀐다.
+ID, 이름, 서버 참조, 시작 폴더는 보존한다. 대화 시작 옵션인 `start` 열은 제거한다.
+외래 키나 설정값 검증에 실패하면 해당 트랜잭션을 롤백한다.
+
+이전 버전은 새 DB를 읽을 수 없다. 이전 버전으로 돌아갈 수 있도록 업데이트 전에
+서버를 정상 종료하고 서비스 계정으로 DB를 백업한다. DB가 없는 신규 설치는 생략한다.
+
+```bash
+.venv/bin/python - <<'PYTHON'
+import sqlite3
+from contextlib import closing
+from tempfile import NamedTemporaryFile
+
+with closing(sqlite3.connect("file:data/connections.sqlite3?mode=ro", uri=True)) as source:
+    with NamedTemporaryFile(dir="data", prefix="connections.sqlite3.", suffix=".bak", delete=False) as backup:
+        with closing(sqlite3.connect(backup.name)) as destination:
+            source.backup(destination)
+        print(backup.name)
+PYTHON
+```
+
+복구하려면 서버를 종료하고 현재 DB와 같은 이름의 `-wal`·`-shm`·`-journal` 파일을 포함해
+별도로 보관한다. 이전 코드와 백업한 DB를 원래 위치에 복원하고 소유자와 파일 권한(`600`)을
+확인한 뒤 기동한다. 백업 이후에 변경한 연결은 복원본에 포함되지 않는다.
 
 ## pid 파일은 잠금이기도 하다
 
@@ -37,8 +65,8 @@ LaunchAgent가 아니라 **LaunchDaemon + `UserName`**을 설치한다. LaunchAg
 사용자 권한으로 실행된다.
 
 로그인 셸을 거치지 않아 `PATH`가 최소값이 되므로, 설치 스크립트가 `~/.local/bin`과
-`/opt/homebrew/bin`을 명시적으로 넣어준다(서버가 `claude`/`codex`를 직접 spawn하기
-때문). 재부팅 후에는 실제로 세션이 기동되는지 한 번 확인할 것.
+`/opt/homebrew/bin`을 포함해 셸과 SSH 클라이언트가 사용할 경로를 지정한다.
+재부팅 후에는 실제로 세션이 기동되는지 한 번 확인할 것.
 
 ```bash
 ./stop.sh && sudo ./start.sh                          # 재시작 (코드 수정 후 필수)

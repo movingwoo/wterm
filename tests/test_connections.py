@@ -59,10 +59,20 @@ def test_validation_and_atomic_save(start_server):
     assert c.get("/api/servers").json() == []
     assert c.get("/api/connections").json()["connections"] == []
     assert "never-retain" not in server.output()
-    row = {"name": "테스트", "method": "codex", "server": dict(target, auth="password")}
-    assert c.post("/api/connections", json=row).status_code == 400
+    for method in ("claude", "codex"):
+        row = {"name": "테스트", "method": method}
+        assert c.post("/api/connections", json=row).status_code == 400
+        assert c.post("/api/connections", json=dict(row, server=target)).status_code == 400
     assert c.get("/api/servers").json() == []
-    c.post("/api/connections", json=dict(row, start="attach")).raise_for_status()
+    row = {"name": "터미널", "method": "ssh", "server": dict(target, auth="password")}
+    for start in ("attach", "resume", "continue"):
+        assert c.post("/api/connections", json=dict(row, start=start)).status_code == 400
+    assert c.get("/api/servers").json() == []
+    saved = c.post("/api/connections", json=row).raise_for_status().json()
+    assert "start" not in saved
+    for method in ("claude", "codex"):
+        invalid = {"name": "테스트", "method": method, "server_id": saved["server_id"]}
+        assert c.put("/api/connections/" + saved["id"], json=invalid).status_code == 400
     assert len(c.get("/api/servers").json()) == 1
 
 
@@ -114,7 +124,8 @@ def test_running_uses_original_settings(start_server, project_dir):
         status_message(ws)
         send_line(ws, "export WT_NAME=original")
         assert c.delete(path).status_code == 409
-        assert c.put(path, json=dict(row, method="claude")).status_code == 409
+        remote = dict(row, method="ssh", server={"name": "dev", "host": "host"})
+        assert c.put(path, json=remote).status_code == 409
         changed = dict(row, path=str(project_dir.parent), name="이름 바꿈")
         assert c.put(path, json=changed).raise_for_status().json()["id"] == key
         assert c.get("/api/connections").json()["connections"][0]["settings_pending"]
@@ -172,6 +183,38 @@ def test_saved_remote_and_file_tab(start_server):
             assert rejected(files, 4411) == "auth"
         audit = (server.root / "logs/wterm-audit.log").read_text()
         assert "wt-probe" not in audit
+        server.stop()
+
+
+def test_local_shell_and_remote_tabs_are_independent(start_server):
+    with loopback_ssh() as (data, cfg):
+        server = start_server(**cfg)
+        c = client(server)
+        token = c.cookies["wterm_token"]
+        local = c.post("/api/connections", json={
+            "method": "shell", "name": "로컬", "path": str(data),
+        }).raise_for_status().json()
+        with ws_connect(server, "/ws/" + local["id"], token=token) as shell, \
+                ws_connect(server, "/ws/demo", token=token) as ssh, \
+                ws_connect(server, "/api/sftp/ws?project=demo", token=token) as files:
+            status_message(shell)
+            status_message(ssh)
+            assert response(files)["type"] == "list"
+            send_line(shell, "export WTERM_STATE=local")
+            send_line(ssh, "export WTERM_STATE=remote")
+            files.send(json.dumps({"type": "put", "name": "partial", "size": 10}))
+            assert response(files)["type"] == "ready"
+            files.send('{"type":"cancel"}')
+            assert response(files)["type"] == "cancelled"
+            for ws, target in [(shell, "local"), (ssh, "remote")]:
+                send_line(ws, 'echo "TARGET=$WTERM_STATE"')
+                recv_until(ws, "TARGET=" + target)
+            end_shell(shell)
+            send_line(ssh, 'echo "ACTIVE=$WTERM_STATE"')
+            recv_until(ssh, "ACTIVE=remote")
+            end_shell(ssh)
+            files.send('{"type":"list"}')
+            assert response(files)["entries"] == []
         server.stop()
 
 
@@ -274,13 +317,81 @@ def test_previous_db_upgrades_once_and_preserves_ids(tmp_path):
         asyncio.run(catalog.change("servers", "a" * 32, None))
 
 
-def test_batch_history_never_prompts():
+def test_v1_connections_keep_targets_when_upgraded(start_server, repo_copy, project_dir):
+    path = repo_copy / "data" / "connections.sqlite3"
+    path.parent.mkdir()
+    target = "a" * 32
+    rows = [
+        ("1" * 32, "로컬 1", "claude", None, str(project_dir), "continue"),
+        ("2" * 32, "로컬 2", "codex", None, "", "resume"),
+        ("3" * 32, "원격 1", "codex", target, "~/code", "attach"),
+        ("4" * 32, "원격 2", "claude", target, "/work", "resume"),
+        ("5" * 32, "셸", "shell", None, "", "attach"),
+        ("6" * 32, "터미널", "ssh", target, "", "attach"),
+        ("7" * 32, "파일", "sftp", target, "/work", "attach"),
+    ]
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE servers(id TEXT PRIMARY KEY, name TEXT UNIQUE, host TEXT, port INTEGER,
+                user TEXT, auth TEXT, identity TEXT);
+            CREATE TABLE connections(id TEXT PRIMARY KEY, name TEXT UNIQUE, method TEXT,
+                server_id TEXT REFERENCES servers(id), path TEXT, start TEXT NOT NULL);
+            PRAGMA user_version=1;
+        """)
+        db.execute("INSERT INTO servers VALUES(?, 'dev', 'host', NULL, '', 'key', '')", (target,))
+        db.executemany("INSERT INTO connections VALUES(?,?,?,?,?,?)", rows)
+
+    expected = [
+        dict(id=key, name=name, method=method, server_id=server, path=folder, live=False)
+        for (key, name, _, server, folder, _), method in zip(
+            rows, ["shell", "shell", "ssh", "ssh", "shell", "ssh", "sftp"], strict=True
+        )
+    ]
+    for _ in range(2):
+        server = start_server()
+        c = client(server)
+        catalog = c.get("/api/connections").json()
+        assert catalog["connections"] == expected
+        assert catalog["servers"][0]["auth"] == "key"
+        token = c.cookies["wterm_token"]
+        with ws_connect(server, "/api/projects/ws", token=token) as state:
+            assert response(state)["connections"] == expected
+        with ws_connect(server, "/ws/" + rows[0][0], token=token) as shell:
+            assert "셸" in status_message(shell)
+            send_line(shell, 'printf "DIR=%s" "$PWD"')
+            recv_until(shell, "DIR=" + str(project_dir))
+            end_shell(shell)
+        server.stop()
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert "start" not in {column[1] for column in db.execute("PRAGMA table_info(connections)")}
+        assert not db.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_failed_upgrade_rolls_back_original_connections(tmp_path):
+    path = tmp_path / "store"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE servers(id TEXT PRIMARY KEY, name TEXT, host TEXT);
+            CREATE TABLE connections(id TEXT PRIMARY KEY, name TEXT UNIQUE, method TEXT,
+                server_id TEXT REFERENCES servers(id), path TEXT, start TEXT NOT NULL);
+            PRAGMA user_version=1;
+        """)
+        db.execute("INSERT INTO connections VALUES (?, 'old', 'codex', NULL, '../bad', 'resume')",
+                   ("a" * 32,))
+    with pytest.raises(CatalogError, match="시작 폴더"):
+        asyncio.run(Catalog(path, Config(), None).load())
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (1,)
+        assert db.execute("SELECT method, start FROM connections").fetchall() == [("codex", "resume")]
+
+
+def test_interactive_ssh_auth_options():
     options = SSHOptions(None, "auto", "")
     assert "StrictHostKeyChecking=ask" in options.flags()
     assert "ForwardAgent=no" in options.flags()
     assert "PreferredAuthentications=publickey,password,keyboard-interactive" in options.flags()
-    assert "BatchMode=no" not in options.flags(interactive=False)
-    assert "StrictHostKeyChecking=ask" not in options.flags(interactive=False)
+    assert "BatchMode=no" in options.flags()
     assert "PreferredAuthentications=publickey" in SSHOptions(None, "key", "").flags()
 
 

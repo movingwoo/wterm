@@ -61,7 +61,7 @@ def test_ssh_project_skips_local_path_check(load):
     ]
 
 
-def test_project_args_and_environment_are_validated_and_copied(load, tmp_path):
+def test_project_retains_only_environment_from_legacy_config(load, tmp_path):
     path = tmp_path / "configured"
     path.mkdir()
     cfg = load(
@@ -80,16 +80,8 @@ def test_project_args_and_environment_are_validated_and_copied(load, tmp_path):
         }
     )
     project = cfg.projects[0]
-    assert project.args == {
-        "claude": ["--model", "sonnet"],
-        "codex": ["--model", "gpt-5.4"],
-    }
+    assert not hasattr(project, "args")
     assert project.env == {"PROJECT_KIND": "configured", "EMPTY": ""}
-
-    own_args = project.args_for("claude")
-    own_args.append("--unexpected")
-    assert project.args_for("claude") == ["--model", "sonnet"]
-    assert project.args_for("shell") == []
 
 
 @pytest.mark.parametrize(

@@ -60,8 +60,6 @@
           <legend>접속 방식</legend>
           <label><input type="radio" name="method" value="ssh" checked><span>SSH</span></label>
           <label><input type="radio" name="method" value="sftp"><span>SFTP</span></label>
-          <label><input type="radio" name="method" value="claude"><span>Claude</span></label>
-          <label><input type="radio" name="method" value="codex"><span>Codex</span></label>
           <label><input type="radio" name="method" value="shell"><span>로컬 셸</span></label>
         </fieldset>
         <label>연결 이름<input name="label" required maxlength="80" placeholder="예) 개발 터미널"></label>
@@ -88,13 +86,8 @@
         <small id="auto-auth-hint">W-Term 서버의 SSH 키와 에이전트를 먼저 사용합니다. 키로 로그인할 수 없으면 서버가 허용할 때 비밀번호를 묻습니다.</small>
         <small>처음 연결할 때 서버 지문을 확인하고 승인하세요. 등록한 지문이 바뀌면 연결을 차단합니다.</small>
       </fieldset>
-      <fieldset id="start-fields">
+      <fieldset id="path-fields">
         <label>시작 폴더<input name="path" maxlength="2048" autocapitalize="none" spellcheck="false" placeholder="홈 폴더"></label>
-        <label>AI 시작 동작<select name="start">
-          <option value="continue">최근 대화 이어하기</option>
-          <option value="resume">대화 목록에서 선택</option>
-          <option value="attach">새 세션 시작</option>
-        </select></label>
       </fieldset>
       <p id="editor-hint" hidden></p>
       <p id="editor-error" role="alert" hidden></p>

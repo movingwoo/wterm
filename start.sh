@@ -7,7 +7,7 @@
 # 감시자(launchd/systemd)가 설치돼 있으면 직접 띄우지 않고 감시자를 통해 띄운다.
 # 직접 띄우면 감시자 밖의 프로세스가 생겨서, 크래시해도 아무도 되살리지 않고
 # 환경(PATH/HOME/LANG)도 유닛에 적힌 것이 아니라 호출한 셸의 것을 물려받는다.
-# 데몬은 로그인 셸을 거치지 않아 PATH가 최소값이라, 여기서 갈리면 claude/codex
+# 데몬은 로그인 셸을 거치지 않아 PATH가 최소값이라, 여기서 갈리면 SSH 클라이언트의
 # 해석 경로가 "손으로 띄웠을 때만 되는" 상태가 된다.
 cd "$(dirname "$0")"
 
@@ -80,10 +80,10 @@ if [ -f "$LAUNCHD_PLIST" ]; then
 elif command -v systemctl >/dev/null 2>&1 && systemctl cat "$SYSTEMD_UNIT" >/dev/null 2>&1; then
   supervisor_start "systemd" "systemctl start $SYSTEMD_UNIT" || exit 1
 else
-  # 감시자 없음 — 직접 띄운다. root로 띄우면 여기서 spawn되는 claude/codex/셸이
+  # 감시자 없음 — 직접 띄운다. root로 띄우면 여기서 실행하는 셸이
   # 전부 root가 되므로 막는다(감시자 유닛은 UserName/User로 강등해서 돈다).
   if [ "$(id -u)" -eq 0 ]; then
-    echo "오류: 감시자 없이 root로 띄우면 Claude/Codex/셸 세션이 전부 root가 됩니다." >&2
+    echo "오류: 감시자 없이 root로 띄우면 셸 세션이 전부 root가 됩니다." >&2
     echo "      일반 사용자로 실행하세요: $0" >&2
     exit 1
   fi
