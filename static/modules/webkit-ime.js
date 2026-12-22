@@ -55,8 +55,17 @@ export function installWebkitIme(term) {
   capture("compositionend", () => { composing = false; });
   capture("blur", flush);
   capture("paste", flush);
-  capture("keydown", event => {
+  function onKey(event) {
     if (composing || event.isComposing) return;
+    // iPad 화면 키보드는 229 없이 자모를 keydown·keypress로 먼저 보낼 수 있다.
+    // xterm으로 자모를 보내거나 이전 글자를 확정하지 않고 textarea의 기본 편집을
+    // 허용한다. 교체가 끝난 글자는 아래 input 처리기에서만 전달한다.
+    if (!event.ctrlKey && !event.altKey && !event.metaKey &&
+        (hangul.test(event.key) || hangul.test(String.fromCharCode(event.charCode)))) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.type === "keypress") return;
     if (event.keyCode === 229) {
       // xterm의 229 처리기가 타이머로 같은 textarea 변화를 다시 전송하지 않도록 한다.
       if (pending || hangul.test(event.key) || ["Process", "Unidentified"].includes(event.key)) {
@@ -71,7 +80,9 @@ export function installWebkitIme(term) {
       return;
     }
     flush();
-  });
+  }
+  capture("keydown", onKey);
+  capture("keypress", onKey);
   capture("input", event => {
     if (composing || event.isComposing) return;
     const type = event.inputType;

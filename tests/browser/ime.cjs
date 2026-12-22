@@ -9,10 +9,20 @@ const samples = [
   ["한글", ["ㅎ", "하", "한", "하", "한", "한ㄱ", "한그", "한글"]],
 ];
 
-async function replay(area, { values, variant }) {
+// 화면 두벌식은 자모 키 이벤트 뒤에 textarea를 편집한다. 받침이 다음 음절로
+// 넘어갈 때는 마지막 글자를 지우고 두 글자를 한 번에 넣을 수 있다.
+const keypadSamples = [
+  ["한글", ["ㅎ", "하", "한", "한ㄱ", "한그", "한글"], "ㅎㅏㄴㄱㅡㄹ"],
+  ["가나", ["ㄱ", "가", "간", "가나"], "ㄱㅏㄴㅏ"],
+  ["하", ["ㅎ", "하", "한", "하"], "ㅎㅏㄴ\b"],
+  ["하하", ["ㅎ", "하", "핳", "하하"], "ㅎㅏㅎㅏ"],
+];
+
+async function replay(area, { values, variant, keys }) {
   const tick = () => new Promise(resolve => setTimeout(resolve, 5));
   const key = (type, key, keyCode) => area.dispatchEvent(new KeyboardEvent(type, {
-    key, keyCode, which: keyCode, bubbles: true, cancelable: true, composed: true,
+    key, keyCode, which: keyCode, charCode: type === "keypress" ? keyCode : 0,
+    bubbles: true, cancelable: true, composed: true,
   }));
   function input(value, inputType, data, composing = false) {
     for (const type of ["beforeinput", "input"]) {
@@ -27,6 +37,21 @@ async function replay(area, { values, variant }) {
     for (const type of ["compositionstart", "compositionupdate", "compositionend"]) {
       area.dispatchEvent(new CompositionEvent(type, { data: type === "compositionstart" ? "" : values.at(-1), bubbles: true }));
       if (type === "compositionupdate") input(values.at(-1), "insertCompositionText", values.at(-1), true);
+      await tick();
+    }
+  } else if (variant === "keypad") {
+    for (const [i, value] of values.entries()) {
+      const backspace = keys[i] === "\b";
+      const name = backspace ? "Backspace" : keys[i];
+      const code = backspace ? 8 : 0;
+      const previous = area.value;
+      if (!key("keydown", name, code) || (!backspace && !key("keypress", name, name.charCodeAt(0)))) {
+        throw new Error("한글 조합을 위한 브라우저 기본 편집이 취소됨");
+      }
+      if (!value.startsWith(previous)) input(previous.slice(0, -1), "deleteContentBackward", null);
+      const insert = value.slice(area.value.length);
+      if (insert) input(area.value + insert, "insertText", insert);
+      key("keyup", name, code);
       await tick();
     }
   } else {
@@ -112,12 +137,12 @@ async function replay(area, { values, variant }) {
         await page.keyboard.press("Enter");
       }
       await screen.filter({hasText: "READY-CLI"}).waitFor();
-      const variants = BROWSER === "webkit" ? ["after", "replace", "delete", "native"] : ["native"];
+      const variants = BROWSER === "webkit" ? ["keypad", "after", "replace", "delete", "native"] : ["native"];
       let lines = 0;
       for (const variant of variants) {
-        for (const [expected, values] of samples) {
+        for (const [expected, values, keys] of variant === "keypad" ? keypadSamples : samples) {
           await page.evaluate(() => { window.sample = ""; });
-          await area.evaluate(replay, { values: variant === "native" ? [expected] : values, variant });
+          await area.evaluate(replay, { values: variant === "native" ? [expected] : values, variant, keys });
           const sent = await page.evaluate(() => window.sample);
           assert.equal(sent, expected + "\r", project + "/" + agent + " " + variant + " " + JSON.stringify(sent));
           lines++;
