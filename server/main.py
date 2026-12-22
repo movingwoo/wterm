@@ -14,6 +14,7 @@ import logging
 import os
 import signal
 import socket
+import sqlite3
 import ssl
 import time
 from contextlib import asynccontextmanager, suppress
@@ -33,7 +34,9 @@ from .audit import (
 )
 from .auth import AuthManager
 from .config import CONFIG_PATH, load_config
+from .connections import Catalog, CatalogError
 from .project_status import ProjectStatusHub
+from .sftp import serve as serve_sftp
 from .session import (
     HISTORY_CHECK_CLOSE_CODE,
     HistoryState,
@@ -55,11 +58,13 @@ manager = SessionManager(
     # 콜백은 세션을 시작할 때 처음 실행되므로 아래 hub 할당이 끝난 뒤다.
     state_changed=lambda: project_status.changed(),
 )
-project_status = ProjectStatusHub(config, manager)
+catalog = Catalog(BASE_DIR / "data" / "connections.sqlite3", config, manager)
+project_status = ProjectStatusHub(config, manager, catalog)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await catalog.load()
     status_task = asyncio.create_task(project_status.run())
     try:
         yield
@@ -295,6 +300,106 @@ async def project_status_ws(ws: WebSocket):
         _audit("project-status-ws-close", client=client)
 
 
+@app.get("/api/connections")
+async def list_connections(request: Request):
+    if not auth.is_authed(request.cookies):
+        return JSONResponse({"error": "로그인이 필요합니다."}, status_code=401)
+    return catalog.snapshot()
+
+
+@app.get("/api/servers")
+async def list_servers(request: Request):
+    if not auth.is_authed(request.cookies):
+        return JSONResponse({"error": "로그인이 필요합니다."}, status_code=401)
+    return list(catalog.servers.values())
+
+
+async def _catalog_data(request):
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > 16384:
+            raise CatalogError("요청이 너무 큽니다.", 413)
+        body.extend(chunk)
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise CatalogError("설정을 확인하세요.")
+    return data
+
+
+@app.post("/api/servers")
+@app.post("/api/connections")
+@app.put("/api/servers/{key}")
+@app.delete("/api/servers/{key}")
+@app.put("/api/connections/{key}")
+@app.delete("/api/connections/{key}")
+async def edit_catalog(request: Request):
+    client = _peer(request)
+    if not origin_allowed(request):
+        _audit_throttled("catalog-reject", client, "origin")
+        return JSONResponse({"error": "허용되지 않은 주소입니다."}, status_code=403)
+    if not auth.is_authed(request.cookies):
+        _audit_throttled("catalog-reject", client, "unauthorized")
+        return JSONResponse({"error": "로그인이 필요합니다."}, status_code=401)
+    table = request.scope["route"].path.split("/")[2]
+    key = request.path_params.get("key")
+    try:
+        data = None if request.method == "DELETE" else await _catalog_data(request)
+        row = await catalog.change(table, key, data)
+    except CatalogError as exc:
+        _audit("catalog-reject", client=client, action=request.method, reason=exc.status)
+        return JSONResponse({"error": str(exc)}, status_code=exc.status)
+    except (sqlite3.Error, OSError):
+        _audit("catalog-error", client=client, action=request.method)
+        return JSONResponse({"error": "저장소를 사용할 수 없습니다."}, status_code=503)
+    project_status.changed()
+    _audit("catalog-change", client=client, action=request.method, table=table,
+           id=row["id"] if row else key)
+    return row or {"ok": True}
+
+
+@app.websocket("/api/sftp/ws")
+async def sftp_ws(ws: WebSocket, project: str = ""):
+    client = _peer(ws)
+    if not origin_allowed(ws):
+        _audit_throttled("sftp-reject", client, "origin")
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    if not auth.is_authed(ws.cookies):
+        _audit_throttled("sftp-reject", client, "unauthorized")
+        await ws.close(code=4401)
+        return
+    target = catalog.resolve(project)
+    if not target or not target.ssh or not catalog.allows(project, "sftp"):
+        _audit("sftp-reject", client=client, project=project, reason="unknown-remote")
+        await ws.close(code=4404)
+        return
+    async with manager.transition(project + "#sftp"):
+        target = catalog.resolve(project)
+        if not target or not catalog.allows(project, "sftp"):
+            await ws.close(code=4404)
+            return
+        if not auth.is_authed(ws.cookies):
+            await ws.close(code=4401)
+            return
+        catalog.file_tabs.setdefault(project, {})[ws] = target
+        project_status.changed()
+    watchdog = auth.register_socket(ws)
+    _audit("sftp-open", client=client, project=project)
+    try:
+        await serve_sftp(ws, target, auth)
+    finally:
+        auth.unregister_socket(ws, watchdog)
+        del catalog.file_tabs[project][ws]
+        if not catalog.file_tabs[project]:
+            del catalog.file_tabs[project]
+        project_status.changed()
+        _audit("sftp-close", client=client, project=project)
+
+
 WS_MODES = ("attach", "new", "resume", "continue")
 AGENTS = ("claude", "codex", "shell")
 
@@ -328,10 +433,10 @@ async def end_session(request: Request, project: str, agent: str = "claude"):
     # 여기부터는 인증된 호출자만 도달한다 — 접지 않고 그대로 남긴다. 세션을 끊는
     # 경로라 "무엇을 끊으려 했는지"까지 조사에 필요하고, WS 라우트도 같은 거절을
     # 전부 기록한다.
-    if config.find_project(project) is None:
+    if catalog.resolve(project) is None:
         _audit("session-end-reject", reason="unknown-project", client=client, project=project)
         return JSONResponse({"ok": False}, status_code=404)
-    if agent not in AGENTS:
+    if agent not in AGENTS or not catalog.allows(project, agent):
         _audit("session-end-reject", reason="bad-agent", client=client, agent=agent)
         return JSONResponse({"ok": False}, status_code=400)
     # 이미 없는 세션이어도 200이다. 종료 버튼을 누른 사람이 원한 상태가 곧
@@ -390,7 +495,7 @@ async def terminal_ws(
         await ws.close(code=4401, reason="인증 필요")
         return
 
-    project = config.find_project(project_name)
+    project = catalog.resolve(project_name)
     if project is None:
         _audit("ws-reject", reason="unknown-project", client=client, project=project_name)
         await ws.close(code=4404, reason="화이트리스트에 없는 프로젝트")
@@ -398,7 +503,7 @@ async def terminal_ws(
 
     if shell:
         agent = "shell"
-    if agent not in AGENTS:
+    if agent not in AGENTS or not catalog.allows(project_name, agent):
         _audit("ws-reject", reason="bad-agent", client=client, agent=agent)
         await ws.close(code=4400, reason="지원하지 않는 에이전트")
         return
@@ -412,6 +517,17 @@ async def terminal_ws(
 
     session_key = f"{project_name}#{agent}"
     async with manager.transition(session_key):
+        # 삭제·방식 변경과 접속이 같은 잠금을 쓴다. 대기 전에 읽은 설정은 오래됐을 수 있다.
+        project = catalog.resolve(project_name)
+        if not project or not catalog.allows(project_name, agent):
+            await ws.close(code=4404, reason="연결 설정이 변경되었습니다.")
+            return
+        if not auth.is_authed(ws.cookies):
+            await ws.close(code=4401)
+            return
+        saved = catalog.connections.get(project_name)
+        if saved and mode == "attach":
+            mode = saved["start"]
         session = manager.get_live(session_key)
         if session is not None and mode != "new":
             action = "reattach"
@@ -421,7 +537,7 @@ async def terminal_ws(
             action = "start"
             session = await manager.start_locked(
                 session_key, project.path, ssh=project.ssh, agent="shell",
-                project_env=project.env,
+                project_env=project.env, transport=project.transport,
             )
             await session.attach(ws)
             session.send_status("셸 세션을 시작합니다.")
@@ -429,7 +545,7 @@ async def terminal_ws(
             if mode not in ("resume", "continue"):
                 has_history = False
             elif project.ssh is not None:
-                history = await remote_has_history(project.ssh, project.path, agent)
+                history = await remote_has_history(project.ssh, project.path, agent, project.transport)
                 if history is HistoryState.ERROR:
                     message = (
                         "원격 세션 기록을 확인하지 못했습니다. 연결·인증·호스트 키를 "
@@ -442,7 +558,7 @@ async def terminal_ws(
                     )
                     _audit(
                         "ws-open-failed", client=client, project=project_name,
-                        agent=agent, mode=mode, reason="history-check", remote=project.ssh,
+                        agent=agent, mode=mode, reason="history-check", remote=None if saved else project.ssh,
                     )
                     return
                 has_history = history is HistoryState.PRESENT
@@ -466,7 +582,7 @@ async def terminal_ws(
                 extra_args, msg = None, "새 세션을 시작합니다."
             session = await manager.start_locked(
                 session_key, project.path, extra_args, ssh=project.ssh, agent=agent,
-                command_args=project.args_for(agent), project_env=project.env,
+                command_args=project.args_for(agent), project_env=project.env, transport=project.transport,
             )
             await session.attach(ws)
             session.send_status(msg)
@@ -475,7 +591,7 @@ async def terminal_ws(
     # 여기 남는다. 실행된 명령이나 터미널 내용은 남기지 않는다.
     _audit(
         "ws-open", client=client, project=project_name, agent=agent,
-        mode=mode, action=action, remote=project.ssh,
+        mode=mode, action=action, remote=None if saved else project.ssh,
     )
     opened_at = time.monotonic()
 

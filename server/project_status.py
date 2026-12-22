@@ -20,9 +20,10 @@ PROJECT_STATUS_REFRESH_INTERVAL = CODEX_CACHE_TTL
 class ProjectStatusHub:
     """세션 변화는 즉시, 외부 기록 변화는 저빈도로 모든 구독자에게 알린다."""
 
-    def __init__(self, config, manager):
+    def __init__(self, config, manager, catalog=None):
         self.config = config
         self.manager = manager
+        self.catalog = catalog
         self._dirty = asyncio.Event()
         self._sockets: set[WebSocket] = set()
         self._log = logging.getLogger("wterm.projects")
@@ -108,8 +109,11 @@ class ProjectStatusHub:
             if not self._sockets:
                 continue
             try:
+                snapshot = {"type": "projects", "projects": await self.snapshot()}
+                if self.catalog is not None:
+                    snapshot.update(self.catalog.snapshot())
                 payload = json.dumps(
-                    {"type": "projects", "projects": await self.snapshot()},
+                    snapshot,
                     ensure_ascii=False,
                 )
             except Exception:

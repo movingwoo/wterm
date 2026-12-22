@@ -6,6 +6,7 @@ __pycache__/
 .pytest_cache/
 logs/
 run/
+data/
 *.sock
 *.pid
 projects.json

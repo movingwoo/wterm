@@ -33,6 +33,8 @@ from typing import AsyncIterator, Awaitable
 from anyio import to_thread
 from fastapi import WebSocket
 
+from .config import SSHOptions
+
 BUFFER_LIMIT = 256 * 1024  # 재연결 replay 버퍼 상한
 # PTY 쓰기 대기 버퍼 상한. 자식이 stdin을 읽지 않는 동안(출력 처리에 바쁘거나
 # 페이저처럼 입력을 기다리지 않는 상태) 들어오는 입력이 여기 쌓인다. 출력 쪽은
@@ -177,7 +179,7 @@ async def _reap_subprocess(proc: asyncio.subprocess.Process) -> None:
 
 
 async def remote_has_history(
-    ssh: str, cwd: str, agent: str = "claude"
+    ssh: str, cwd: str, agent: str = "claude", transport: SSHOptions | None = None
 ) -> HistoryState:
     """원격 호스트에 해당 cwd의 Claude/Codex 세션 기록이 있는지 확인한다.
 
@@ -185,7 +187,21 @@ async def remote_has_history(
     네트워크/원격 명령 실패는 기록 없음과 구분한다. ConnectTimeout은 연결 단계만
     덮으므로 subprocess 전체에도 별도 timeout을 둔다.
     """
-    if agent == "codex":
+    if transport and not cwd.startswith("/"):
+        # 홈 경로는 원격에서만 알 수 있다. 조회 실패(2)를 기록 없음(1)과 구분한다.
+        check_cmd = f"cd {shlex.quote('./' + cwd)} || exit 2; "
+        if agent == "codex":
+            check_cmd += (
+                r"""escaped=$(pwd -P | sed 's/["\\]/\\&/g') || exit 2; """
+                '[ -d ~/.codex/sessions ] || exit 1; '
+                r"""grep -rlF -m1 -- '"cwd":"'"$escaped"'"' ~/.codex/sessions >/dev/null 2>&1"""
+            )
+        else:
+            check_cmd += (
+                r"""key=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g') || exit 2; """
+                'set -- ~/.claude/projects/"$key"/*.jsonl; [ -e "$1" ]'
+            )
+    elif agent == "codex":
         needle = json.dumps({"cwd": cwd}, ensure_ascii=False, separators=(",", ":"))[1:-1]
         check_cmd = (
             "[ -d ~/.codex/sessions ] || exit 1; "
@@ -200,7 +216,7 @@ async def remote_has_history(
     try:
         proc = await asyncio.create_subprocess_exec(
             "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-            "-o", "ConnectTimeout=5", ssh,
+            "-o", "ConnectTimeout=5", *(transport.flags(interactive=False) if transport else ()), ssh,
             check_cmd,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL,
@@ -246,12 +262,14 @@ class Session:
         state_changed: Callable[[], None] | None = None,
         grace_expired: Callable[["Session"], Awaitable[None]] | None = None,
         idle_expired: Callable[["Session"], Awaitable[None]] | None = None,
+        transport: SSHOptions | None = None,
     ):
         self.project_name = project_name
         self.cwd = cwd
         self.grace_seconds = grace_seconds
         self.idle_seconds = idle_seconds
         self.ssh = ssh
+        self.transport = transport
         self.agent = agent  # "claude" | "codex" | "shell"
         self.command_args = list(command_args or ())
         self.project_env = dict(project_env or {})
@@ -341,13 +359,18 @@ class Session:
             # -t: 원격에 TTY 강제 할당. resize(SIGWINCH)·시그널은 ssh가 중계하고,
             # ssh가 끊기면(grace 만료 포함) 원격 프로세스는 SIGHUP으로 정리된다.
             # BatchMode는 쓰지 않는다 — 패스워드/호스트키 프롬프트를 터미널에서 처리 가능.
-            remote_cmd = f"cd {shlex.quote(self.cwd)} && exec {shlex.join(base_cmd)}"
+            transport = getattr(self, "transport", None)
+            flags = transport.flags() if transport else []
+            if transport and self.agent == "shell" and self.cwd == "." and not self.project_env:
+                return ["ssh", "-t", *flags, self.ssh]
+            cwd = "./" + self.cwd if transport and not self.cwd.startswith("/") else self.cwd
+            remote_cmd = f"cd {shlex.quote(cwd)} && exec {shlex.join(base_cmd)}"
             if self.agent != "shell":
                 # bash -lc: 비대화식 ssh는 ~/.profile을 안 읽어 ~/.local/bin 등이
                 # PATH에 없으므로 로그인 셸로 감싸 claude를 찾게 한다.
                 # (셸 모드는 bash -l 자체가 로그인 셸이라 불필요)
                 remote_cmd = f"exec bash -lc {shlex.quote(remote_cmd)}"
-            cmd = ["ssh", "-t", self.ssh, remote_cmd]
+            cmd = ["ssh", "-t", *flags, self.ssh, remote_cmd]
         else:
             # 로컬 셸은 사용자의 로그인 셸(macOS 기본값 zsh, 리눅스는 배포판마다
             # 다름)을 존중한다.
@@ -940,6 +963,7 @@ class SessionManager:
         agent: str = "claude",
         command_args: list[str] | None = None,
         project_env: dict[str, str] | None = None,
+        transport: SSHOptions | None = None,
     ) -> Session:
         """transition(project_name)을 이미 잡은 호출자가 쓰는 기동 경로."""
         existing = self.get_live(project_name)
@@ -960,6 +984,7 @@ class SessionManager:
         session = Session(
             project_name, cwd, self.grace_seconds,
             ssh=ssh, agent=agent, idle_seconds=self.idle_seconds,
+            transport=transport,
             command_args=command_args, project_env=project_env,
             state_changed=self._state_changed,
             grace_expired=lambda expired: self._expire_grace(project_name, expired),

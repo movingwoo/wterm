@@ -47,7 +47,7 @@ PASSWORD_HASH = _cheap_hash(PASSWORD)
 
 # 서버 사본에 넣지 않을 것들. projects.json(운영 설정)이 절대 따라가면 안 된다.
 _COPY_IGNORE = shutil.ignore_patterns(
-    ".git", ".venv", ".claude", ".codex", "logs", "run",
+    ".git", ".venv", ".claude", ".codex", "logs", "run", "data",
     "__pycache__", "*.pyc", ".pytest_cache", "projects*.json", "tests", ".github",
 )
 

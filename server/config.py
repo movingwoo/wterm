@@ -73,6 +73,33 @@ GRACE_SECONDS_MAX = 24 * 60 * 60
 IDLE_SECONDS_MAX = 365 * 24 * 60 * 60
 
 
+@dataclass(frozen=True)
+class SSHOptions:
+    port: int | None
+    auth: str
+    identity: str
+
+    @property
+    def preferred_auth(self) -> str:
+        return {
+            "auto": "publickey,password,keyboard-interactive",
+            "key": "publickey",
+            "password": "password,keyboard-interactive",
+        }[self.auth]
+
+    def flags(self, *, interactive: bool = True) -> list[str]:
+        # 기록 조회는 호출자가 BatchMode=yes, StrictHostKeyChecking=yes를 강제한다.
+        flags = ["-o", "ForwardAgent=no"]
+        if interactive:
+            flags.extend(["-o", "BatchMode=no", "-o", "StrictHostKeyChecking=ask"])
+        if self.port:
+            flags.extend(["-p", str(self.port)])
+        flags.extend(["-o", "PreferredAuthentications=" + self.preferred_auth])
+        if self.identity:
+            flags.extend(["-i", str(Path.home() / ".ssh" / self.identity), "-o", "IdentitiesOnly=yes"])
+        return flags
+
+
 @dataclass
 class Project:
     name: str
@@ -82,6 +109,7 @@ class Project:
     args: dict[str, list[str]] = field(default_factory=dict)
     # 로컬/원격과 에이전트/셸에 똑같이 적용하는 프로젝트 환경.
     env: dict[str, str] = field(default_factory=dict)
+    transport: SSHOptions | None = None
 
     def args_for(self, agent: str) -> list[str]:
         """세션이 자기 사본을 갖도록 새 리스트를 돌려준다."""
