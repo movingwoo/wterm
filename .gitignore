@@ -1,17 +1,67 @@
+# 로컬 작업 설정
 .claude/
 .codex/
+TODO.md
+.DS_Store
+*~
+*.swp
+
+# Python과 브라우저 테스트
 .venv/
 __pycache__/
-*.pyc
+*.py[co]
 .pytest_cache/
+node_modules/
+test-results/
+playwright-report/
+playwright/.auth/
+
+# W-Term 실행 파일, 회전 로그, 미완료 전송
 logs/
 run/
 data/
 *.sock
 *.pid
-projects.json
-projects.*.json
-!projects.example.json
+*.log
+*.log.*
+wterm.out*
+.wterm-*.part
+
+# 운영 설정과 그 사본. 저장소 루트의 예시만 추적한다.
+projects*.json
+projects*.json.*
+!/projects.example.json
+.env
+.env.*
+!/.env.example
+
+# data/ 밖으로 옮긴 연결 DB, 백업, WAL·SHM·롤백 저널
+*.sqlite
+*.sqlite-*
+*.sqlite.*
+*.sqlite3
+*.sqlite3-*
+*.sqlite3.*
+*.db
+*.db-*
+*.db.*
+
+# SSH 계정 정보와 TLS 인증서·개인 키
+.ssh/
+.wterm/
+known_hosts*
+authorized_keys*
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
+ssh_host_*_key*
+*.ppk
 *.pem
+*.pem.*
 *.key
-TODO.md
+*.key.*
+*.crt
+*.cer
+*.p12
+*.pfx
