@@ -14,7 +14,7 @@
    글자와 터미널 ANSI 16색은 배경과 4.5:1 이상 대비를 낸다. */
 
 :root {
-  --sidebar-width: 240px;
+  --sidebar-width: 264px;
   --sidebar-transition: 180ms;
 
   color-scheme: dark;
@@ -206,6 +206,11 @@ body {
 #sidebar h1 {
   font-size: 18px;
   color: var(--accent);
+}
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   padding-bottom: 8px;
   border-bottom: 1px solid var(--surface);
 }
@@ -274,6 +279,97 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 #sidebar-scrim { display: none; }
 
 #project-list { display: flex; flex-direction: column; gap: 10px; flex: 1; }
+#manage-servers, #add-connection, #connection-editor button {
+  font: inherit;
+  font-size: 13px;
+  padding: 7px 10px;
+  border: 1px solid var(--surface-hover);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+#manage-servers { font-size: 12px; color: var(--text-dim); }
+#add-connection, #connection-editor .primary {
+  min-height: 36px;
+  color: var(--bg-deep);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 650;
+}
+#add-connection::before { content: "＋"; margin-right: 5px; }
+#manage-servers:hover, #connection-editor button:not(:disabled):hover { background: var(--surface-hover); }
+#add-connection:hover, #connection-editor button.primary:hover { background: var(--accent-alt); }
+#manage-servers:active, #add-connection:active, #connection-editor button:active,
+.connection-row button:active { transform: translateY(1px); }
+#sync-status { font-size: 12px; color: var(--warn); }
+#connection-list { display: grid; gap: 4px; }
+#connection-list p {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 2px 0 5px;
+  line-height: 1.5;
+}
+.connection-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 32px;
+  gap: 6px;
+  align-items: center;
+  padding: 3px 5px;
+  border: 1px solid var(--bg-sunken);
+  border-radius: 8px;
+}
+.connection-row:hover { background: var(--bg); }
+.connection-row.active { border-color: var(--accent); background: var(--surface); }
+.connection-open {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  gap: 3px 8px;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  padding: 6px 3px;
+  color: var(--text);
+  background: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+.connection-dot {
+  grid-row: 1 / 3;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--text-faint);
+}
+.connection-dot.live { background: var(--ok); border-color: var(--ok); }
+.connection-dot.connecting { background: var(--warn); border-color: var(--warn); }
+.connection-dot.failed { background: var(--danger); border-color: var(--danger); }
+.connection-open strong, .connection-open small {
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.connection-open small { grid-column: 2 / 4; font-size: 12px; color: var(--text-dim); }
+.connection-type { font-size: 11px; font-weight: 650; color: var(--info); }
+.connection-type.sftp { color: var(--ok); }
+.connection-type.claude { color: var(--accent-alt); }
+.connection-type.codex { color: var(--warn); }
+.connection-more {
+  height: 32px;
+  font: inherit;
+  font-size: 18px;
+  line-height: 1;
+  border-radius: 6px;
+  background: var(--surface);
+  border: 1px solid var(--surface-hover);
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.connection-more:hover { color: var(--text); background: var(--surface-hover); }
+#legacy-projects { border-top: 1px solid var(--surface); padding-top: 10px; }
+#legacy-projects summary { color: var(--text-dim); font-size: 13px; cursor: pointer; }
+.legacy-list { display: grid; gap: 10px; margin-top: 10px; }
 
 .project {
   background: var(--bg);
@@ -375,6 +471,7 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 .project button.end:hover:not(:disabled) { background: var(--surface-hover); color: var(--danger); }
 
 #conn-status {
+  overflow-wrap: anywhere;
   font-size: 12px;
   padding: 6px 8px;
   border-radius: 6px;
@@ -628,6 +725,80 @@ body.split .pane-head { display: flex; }
   visibility: hidden;
 }
 .term-host.active { visibility: visible; }
+
+/* SFTP 파일 탭도 같은 창에서 이동·분할하지만 터미널 입력 대상은 아니다. */
+body.session-open.files-active #key-bar { display: none; }
+.tab-agent.sftp { color: var(--ok); }
+.term-host.sftp {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  font-size: 13px;
+}
+.sftp-tools, .sftp-footer, .sftp-list > div {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sftp-tools, .sftp-footer { flex-wrap: wrap; }
+.sftp button {
+  font: inherit;
+  border: 1px solid var(--surface-hover);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+.sftp button:not(:disabled):hover { background: var(--surface-hover); }
+.sftp button:disabled { opacity: .55; cursor: default; }
+.sftp button:active { transform: translateY(1px); }
+.sftp-tools > button:last-of-type { margin-left: auto; color: var(--accent); }
+.sftp-path:empty { display: none; }
+.sftp-trust:not([hidden]) {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 510px);
+  margin: auto;
+  padding: 16px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--surface-hover);
+  border-radius: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.sftp-trust strong { font-size: 15px; }
+.sftp-trust p { color: var(--text-dim); }
+.sftp-trust code { color: var(--warn); user-select: all; }
+.sftp-trust > div { display: flex; gap: 8px; justify-content: flex-end; }
+.sftp-trust button:last-child { color: var(--accent); font-weight: 600; }
+.sftp-path {
+  background: var(--bg-sunken);
+  border-radius: 6px;
+  padding: 9px 10px;
+  overflow-wrap: anywhere;
+  max-height: 25%;
+  overflow: auto;
+}
+.sftp-list { flex: 1; overflow: auto; }
+.sftp-list > div { padding: 7px 4px; border-bottom: 1px solid var(--surface); }
+.sftp-list small { font-size: 12px; color: var(--text-dim); }
+.sftp-list > div > :first-child, .sftp-footer > span {
+  overflow-wrap: anywhere;
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+}
+.sftp-list > div > button:first-child { text-align: left; color: var(--info); }
+.sftp-footer { color: var(--text-dim); }
+.sftp-footer progress { accent-color: var(--accent); max-width: 35%; }
+@media (pointer: coarse), (max-width: 640px) {
+  .sftp button { min-height: 44px; }
+  .sftp-list > div { flex-wrap: wrap; }
+  .sftp-list > div > :first-child { min-width: 30%; }
+}
 
 /* 창마다 하나인 검색 상자. term-stack 위에 겹쳐야 열고 닫을 때 PTY 크기가 바뀌지
    않는다. 오른쪽 16px은 xterm 스크롤바와 검색 결과 눈금이 완전히 가려지지 않을
@@ -915,5 +1086,112 @@ body.split .pane-head { display: flex; }
   #sidebar-toggle,
   #sidebar-toggle svg {
     transition: none;
+  }
+}
+.ime-preview {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  background: var(--term-bg);
+  color: var(--term-fg);
+  text-decoration: underline;
+}
+
+/* 연결·서버 편집기. dialog의 최상위 레이어에서 모바일 서랍과 독립적으로 스크롤한다. */
+#connection-editor {
+  width: min(470px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  border-radius: 14px;
+  border: 1px solid var(--surface-hover);
+  box-shadow: 0 12px 60px var(--shadow);
+  background: var(--bg);
+  color: var(--text);
+  overscroll-behavior: contain;
+}
+#connection-editor::backdrop { background: var(--scrim); }
+#connection-editor form { padding: 20px; }
+#connection-editor form, #connection-editor fieldset, #editor-actions {
+  display: grid;
+  gap: 13px;
+  border: 0;
+  min-width: 0;
+}
+#connection-editor [hidden] { display: none; }
+#connection-editor header, #connection-editor footer, .server-line, .sftp-login:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#connection-editor h2 { font-size: 18px; overflow-wrap: anywhere; flex: 1; }
+#connection-editor .dismiss { padding: 0; font-size: 22px; width: 32px; height: 32px; }
+#connection-editor footer { justify-content: flex-end; }
+#connection-editor footer button { min-width: 80px; min-height: 36px; }
+#connection-editor button:disabled { opacity: .5; cursor: default; }
+#connection-editor label, #connection-editor legend {
+  display: grid;
+  font-size: 13px;
+  color: var(--text-dim);
+  gap: 6px;
+  min-width: 0;
+}
+#connection-editor legend { margin-bottom: 7px; }
+#connection-editor input:not([type=radio]), #connection-editor select, .sftp-login input {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg-sunken);
+  color: var(--text);
+  border: 1px solid var(--surface-hover);
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+  font-size: 14px;
+}
+#connection-editor :focus-visible, .connection-row button:focus-visible, .sftp-login input:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+#connection-editor small, #editor-hint, #editor-error {
+  display: block;
+  font-size: 12px;
+  color: var(--text-dim);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#connection-editor #editor-error, #connection-editor .danger { color: var(--danger); }
+#connection-editor #server-fields {
+  border-top: 1px solid var(--surface-hover);
+  padding-top: 4px;
+}
+#server-fields legend { padding-right: 8px; }
+.field-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 39%); gap: 10px; }
+#connection-editor .method-picker { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+.method-picker label { position: relative; }
+.method-picker input { position: absolute; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.method-picker span {
+  border: 1px solid var(--surface-hover);
+  border-radius: 6px;
+  padding: 9px 0;
+  font-weight: 600;
+  text-align: center;
+  background: var(--surface);
+}
+.method-picker input:checked + span { color: var(--accent); border-color: var(--accent); }
+.method-picker input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 1px; }
+.method-picker:disabled input { cursor: default; }
+.method-picker:disabled input:not(:checked) + span { opacity: .5; }
+.server-line > div { font-size: 14px; overflow-wrap: anywhere; flex: 1; }
+.server-line small { margin-top: 3px; }
+.sftp-login button { white-space: nowrap; }
+@media (pointer: coarse), (max-width: 640px) {
+  .connection-row { grid-template-columns: minmax(0, 1fr) 44px; }
+  #add-connection, #manage-servers, .connection-more,
+  #connection-editor button, #connection-editor footer button, #connection-editor .dismiss { min-height: 44px; }
+  #connection-editor form { padding: 14px; }
+  #connection-editor .method-picker span { font-size: 12px; padding: 13px 0; }
+  #connection-editor input:not([type=radio]), #connection-editor select, .sftp-login input {
+    font-size: 16px;
+    min-height: 44px;
   }
 }

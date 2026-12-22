@@ -2,7 +2,7 @@
 
 ## Project overview
 
-W-Term is an internal web terminal for controlling Claude Code, Codex, and login-shell sessions. The browser uses xterm.js, the FastAPI server relays terminal traffic over WebSocket, and `server/session.py` owns PTY process lifecycles.
+W-Term is an internal web terminal for SSH, SFTP, Claude Code, Codex, and login-shell sessions. The browser uses xterm.js, the FastAPI server relays terminal traffic over WebSocket, and `server/session.py` owns PTY process lifecycles.
 
 This file contains the detailed architecture, protocol, operational assumptions, and security constraints, and it is the only such file — agent-specific guidance goes here too rather than into a second document that drifts out of sync.
 
@@ -17,6 +17,8 @@ This file contains the detailed architecture, protocol, operational assumptions,
 ## Repository map
 
 - `server/config.py`: loads and validates `projects.json`.
+- `server/connections.py`: validates and persists saved servers and connections in SQLite and resolves their IDs for terminal and file tabs.
+- `server/sftp.py` and `server/host_keys.py`: manage file transfers, authentication prompts, and host key verification with AsyncSSH.
 - `server/session.py`: spawns PTYs and manages input, resize, replay, detach grace, and termination. Also answers "does this cwd have Claude/Codex history". The Codex answer walks the whole session tree, so it runs in a thread and its result is cached for `CODEX_CACHE_TTL`: the project-status broadcaster periodically checks for history created outside W-Term and those files only accumulate, so doing it inline stalls every live PTY session for longer as time passes.
 - `server/main.py`: FastAPI middleware/routes, Origin checks, terminal WebSocket protocol, TLS/PID runtime wiring, and dependency assembly. It must keep loading `projects.json` at import time for the real-process repo-copy test isolation.
 - `server/auth.py`: in-memory token issuance/expiry, login cost limiting, open-WebSocket revocation, and login/logout response construction.
@@ -35,6 +37,24 @@ This file contains the detailed architecture, protocol, operational assumptions,
 - `docs/release-checklist.md`: manual browser release gate for UI changes. It covers the rendering and input behaviours that pytest cannot see.
 
 ## Session invariants
+
+- Saved connections are separate from legacy project names. Resolve a saved ID with
+  `server/connections.py` and check its method again under the session key lock before attaching.
+  SSH uses the shell agent. The connection ID survives renames. In-use connections cannot be
+  deleted or change method. A changed server or path takes effect on the next new session.
+- Keep SQLite operations in a worker thread. An authenticated browser may edit its own server
+  and connection definitions. Persist only a key filename relative to the service user's
+  `~/.ssh`. Keep passwords, private key contents, terminal data and file data out of logs.
+  The shared `/api/projects/ws` snapshot includes `servers` and `connections`. Building the
+  snapshot must never connect to a remote host.
+- Saved servers default to `auto`. Try public keys and the service account's agent first.
+  Ask for a password only when supported by the remote. Keep agent forwarding off.
+  Interactive SSH uses OpenSSH's host confirmation. SFTP requires explicit approval of
+  the first fingerprint and rechecks the server key after saving it. Never offer to
+  replace a changed key. Remote history checks must stay noninteractive and strict.
+- The file tab uses a separate authenticated `/api/sftp/ws` socket. Close it with the tab.
+  A transfer has one outstanding chunk. Never replace a destination before explicit overwrite
+  consent and successful completion. Do not bind terminal search or the key bar to a file tab.
 
 - Keep Claude, Codex, and shell sessions independent with keys `<project>#claude`, `<project>#codex`, and `<project>#shell`.
 - Allow at most one live session per session key and one attached WebSocket per live session.
@@ -214,4 +234,7 @@ Keep `requirements-dev.txt` minimal. The suite deliberately drives the server ov
 
 ## Known issues
 
+- The WebKit workaround lives in `static/modules/webkit-ime.js`. Keep standard IME paths in
+  xterm.js. Browser event replay is covered in `tests/browser/ime.cjs`. Physical Mac, iPhone
+  and iPad keyboard confirmation remains open in `docs/release-checklist.md`.
 - Safari/WebKit has a Korean IME composition bug in the terminal input. It does not occur in other browsers; recommend Chrome/Firefox to affected users rather than trying to work around it in `static/app.js`.

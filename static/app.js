@@ -2,6 +2,9 @@ import { createProjectSidebar } from "./modules/project-sidebar.js";
 import { createProjectStatusChannel } from "./modules/project-status.js";
 import { createThemeController } from "./modules/theme.js";
 import { createKeyBar } from "./modules/key-bar.js";
+import { createFileBrowser } from "./modules/sftp.js";
+import { installWebkitIme } from "./modules/webkit-ime.js";
+import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
 /* W-Term 프론트엔드: 탭별 xterm.js 터미널 + pane/입력/알림 조정 */
 (() => {
@@ -22,7 +25,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   const notifyBtnEl = document.getElementById("notify-btn");
   const themePickerEl = document.getElementById("theme-picker");
 
-  const AGENT_LABEL = { claude: "Claude", codex: "Codex", shell: "셸" };
+  const AGENT_LABEL = { claude: "Claude", codex: "Codex", shell: "셸", sftp: "SFTP" };
   const BASE_TITLE = document.title;
   // 터치 중심 장치에서는 폭이 넓은 태블릿도 사이드바를 서랍으로 쓴다. 데스크톱은
   // 창을 640px 아래로 줄였을 때 같은 상태가 되어 브라우저에서 검증할 수 있다.
@@ -55,6 +58,24 @@ import { createKeyBar } from "./modules/key-bar.js";
   let nextPaneId = 1;
   let focusedPane = null;
   let lastProjects = [];
+  let catalog = { servers: [], connections: [] };
+  const saved = name => catalog.connections.find(row => row.id === name);
+
+  function label(tab) {
+    return tab.nameEl.textContent + " (" + tab.agentEl.textContent + ")";
+  }
+
+  function labelTab(tab) {
+    const row = saved(tab.name);
+    tab.nameEl.textContent = row?.name || tab.name;
+    tab.agentEl.textContent = row ? methodLabel[row.method] : AGENT_LABEL[tab.agent];
+    tab.closeEl.setAttribute("aria-label", label(tab) + " 탭 닫기");
+    if (tab.statusCls === "connected") {
+      setTabStatus(tab, "connected", label(tab) + " 연결됨");
+    } else {
+      tab.el.title = label(tab) + " — " + tab.statusText;
+    }
+  }
 
   function setStatus(cls, text) {
     connStatusEl.className = cls;
@@ -66,16 +87,17 @@ import { createKeyBar } from "./modules/key-bar.js";
   }
 
   function showLogin(message) {
+    projectSidebar.closeEditor();
     loginErrorEl.textContent = message || "";
     loginOverlayEl.classList.add("visible");
     loginPasswordEl.focus();
   }
 
   const projectStatus = createProjectStatusChannel({
-    hasProjects: () => lastProjects.length > 0,
+    hasProjects: () => lastProjects.length > 0 || catalog.connections.length > 0,
     onProjects: applyProjects,
     onUnauthorized: showLogin,
-    onWaiting: (message) => { projectListEl.textContent = message; },
+    onWaiting: (message) => projectSidebar.syncStatus(message),
   });
 
   loginFormEl.addEventListener("submit", async (e) => {
@@ -135,8 +157,9 @@ import { createKeyBar } from "./modules/key-bar.js";
     // 서버 쪽 세션은 grace 동안 살아 있어 다시 로그인하면 재접속된다.
     for (const tab of allTabs()) closeTab(tab, { refresh: false });
     setStatus("disconnected", "연결 안 됨");
-    projectListEl.replaceChildren();
     lastProjects = [];
+    catalog = { servers: [], connections: [] };
+    renderProjects();
     showLogin("로그아웃되었습니다.");
   });
 
@@ -149,6 +172,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   // 그래도 0이 나오는 순간(탭 생성 직후 등)을 위한 것이다.
 
   function fitTab(tab) {
+    if (!tab.term) return;
     if (!tab.hostEl.clientWidth || !tab.hostEl.clientHeight) return;
     tab.fitAddon.fit();
     sendJson(tab, { type: "resize", cols: tab.term.cols, rows: tab.term.rows });
@@ -236,7 +260,7 @@ import { createKeyBar } from "./modules/key-bar.js";
 
   const { xtermTheme, noticeSgr } = createThemeController({
     picker: themePickerEl,
-    getTabs: allTabs,
+    getTabs: terminalTabs,
     refreshSearches: refreshOpenSearches,
   });
 
@@ -245,8 +269,8 @@ import { createKeyBar } from "./modules/key-bar.js";
   const { applyCtrl, getFontSize, setCtrlArmed } = createKeyBar({
     root: keyBarEl,
     mobileLayout,
-    getTabs: allTabs,
-    getActiveTab: activeTab,
+    getTabs: terminalTabs,
+    getActiveTab: () => activeTab()?.term ? activeTab() : null,
     sendJson,
     scheduleFit,
   });
@@ -298,7 +322,7 @@ import { createKeyBar } from "./modules/key-bar.js";
     }
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     try {
-      const note = new Notification(`${tab.name} (${AGENT_LABEL[tab.agent]})`, {
+      const note = new Notification(label(tab), {
         body: "세션이 입력을 기다리고 있습니다.",
         tag: `${tab.name}#${tab.agent}`, // 같은 세션의 알림은 쌓이지 않고 덮인다
       });
@@ -368,11 +392,11 @@ import { createKeyBar } from "./modules/key-bar.js";
 
   function runSearch(pane, direction = "next", incremental = false) {
     const tab = pane.activeTab;
-    if (!tab) return;
+    if (!tab?.term) return;
     // 한 창에서 보이는 검색은 활성 탭 하나뿐이다. 이전에 검색했던 숨은 탭의
     // 장식을 남기면 다시 열었을 때 다른 검색어가 이유 없이 칠해져 있다.
     for (const other of pane.tabs) {
-      if (other !== tab) other.searchAddon.clearDecorations();
+      if (other !== tab) other.searchAddon?.clearDecorations();
     }
     const query = pane.searchInputEl.value;
     if (!query) {
@@ -391,7 +415,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   function refreshPaneSearch(pane) {
     // clearDecorations가 애드온의 캐시된 검색어도 지운다. 탭 또는 테마가 바뀐 뒤
     // 같은 검색어를 다시 넣어도 장식 전체가 확실히 새로 만들어지는 이유다.
-    for (const tab of pane.tabs) tab.searchAddon.clearDecorations();
+    for (const tab of pane.tabs) tab.searchAddon?.clearDecorations();
     pane.searchResultEl.textContent = "";
     if (!pane.searchEl.hidden && pane.activeTab && pane.searchInputEl.value) {
       runSearch(pane, "next", true);
@@ -405,7 +429,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   }
 
   function openSearch(pane) {
-    if (!pane.activeTab) return;
+    if (!pane.activeTab?.term) return;
     pane.searchEl.hidden = false;
     pane.searchBtnEl.setAttribute("aria-expanded", "true");
     if (pane.searchInputEl.value) refreshPaneSearch(pane);
@@ -417,8 +441,8 @@ import { createKeyBar } from "./modules/key-bar.js";
     pane.searchEl.hidden = true;
     pane.searchBtnEl.setAttribute("aria-expanded", "false");
     pane.searchResultEl.textContent = "";
-    for (const tab of pane.tabs) tab.searchAddon.clearDecorations();
-    if (focus && pane.activeTab) pane.activeTab.term.focus();
+    for (const tab of pane.tabs) tab.searchAddon?.clearDecorations();
+    if (focus) pane.activeTab?.term?.focus();
   }
 
   // ── 창(pane) ───────────────────────────────────────────────────────
@@ -430,6 +454,10 @@ import { createKeyBar } from "./modules/key-bar.js";
 
   function allTabs() {
     return panes.flatMap((pane) => pane.tabs);
+  }
+
+  function terminalTabs() {
+    return allTabs().filter((tab) => tab.term);
   }
 
   function activeTab() {
@@ -483,7 +511,7 @@ import { createKeyBar } from "./modules/key-bar.js";
 
     const placeholderEl = document.createElement("div");
     placeholderEl.className = "pane-placeholder";
-    placeholderEl.textContent = "좌측에서 프로젝트를 선택하세요.";
+    placeholderEl.textContent = "사이드바에서 연결을 선택하세요.";
     stackEl.appendChild(placeholderEl);
 
     const searchEl = document.createElement("form");
@@ -558,7 +586,7 @@ import { createKeyBar } from "./modules/key-bar.js";
     el.addEventListener("pointerdown", (e) => {
       focusPane(pane);
       if (e.pointerType === "touch") return;
-      if (pane.activeTab && stackEl.contains(e.target)) pane.activeTab.term.focus();
+      if (stackEl.contains(e.target)) pane.activeTab?.term?.focus();
     }, true);
 
     panes.push(pane);
@@ -594,7 +622,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   function moveTabToPane(tab, pane, { refit = true } = {}) {
     const from = tab.pane;
     if (from === pane) return;
-    tab.searchAddon.clearDecorations();
+    tab.searchAddon?.clearDecorations();
     from.tabs.splice(from.tabs.indexOf(tab), 1);
     pane.tabs.push(tab);
     tab.pane = pane;
@@ -612,7 +640,7 @@ import { createKeyBar } from "./modules/key-bar.js";
       activateTab(tab); // 포커스·해시·크기·상태줄을 한 곳에서 맞춘다
       // 옮긴 직후 한 번은 다시 그린다. 폭이 달라진 상자로 옮겨왔는데 fit이
       // 같은 열 수를 내놓으면 xterm은 리사이즈가 없었다고 보고 다시 그리지 않는다.
-      tab.term.refresh(0, tab.term.rows - 1);
+      tab.term?.refresh(0, tab.term.rows - 1);
     } else refreshPaneSearch(pane);
   }
 
@@ -655,7 +683,7 @@ import { createKeyBar } from "./modules/key-bar.js";
       pane.splitEl.setAttribute("aria-label", pane.splitEl.title);
       // 나눌 수 없는 폭에서는 버튼 자체를 감춘다. 눌러도 되지 않는 버튼을
       // 남겨두면 그게 고장으로 보인다.
-      pane.splitEl.hidden = !wideEnough.matches;
+      pane.splitEl.hidden = !wideEnough.matches || mobileLayout.matches;
     }
     paintPanes();
   }
@@ -694,11 +722,12 @@ import { createKeyBar } from "./modules/key-bar.js";
   const wideEnough = window.matchMedia("(min-width: 900px)");
 
   function applyWidthLimit() {
-    while (!wideEnough.matches && panes.length > 1) removePane(panes[panes.length - 1]);
+    while ((!wideEnough.matches || mobileLayout.matches) && panes.length > 1) removePane(panes[panes.length - 1]);
     layoutPanes();
   }
 
   wideEnough.addEventListener("change", applyWidthLimit);
+  mobileLayout.addEventListener("change", applyWidthLimit);
 
   function focusPane(pane) {
     if (focusedPane === pane) return;
@@ -723,7 +752,7 @@ import { createKeyBar } from "./modules/key-bar.js";
     tab.statusCls = cls;
     tab.statusText = text;
     tab.dotEl.className = `tab-dot ${cls}`;
-    tab.el.title = `${tab.name} (${AGENT_LABEL[tab.agent]}) — ${text}`;
+    tab.el.title = label(tab) + " — " + text;
     if (tab === activeTab()) setStatus(cls, text);
   }
 
@@ -731,7 +760,8 @@ import { createKeyBar } from "./modules/key-bar.js";
     panes.forEach((pane, paneIndex) => {
       pane.el.classList.toggle("focused", pane === focusedPane && panes.length > 1);
       pane.el.classList.toggle("empty", pane.tabs.length === 0);
-      pane.searchBtnEl.disabled = pane.tabs.length === 0;
+      pane.searchBtnEl.disabled = !pane.activeTab?.term;
+      if (pane.searchBtnEl.disabled && !pane.searchEl.hidden) closeSearch(pane, { focus: false });
       for (const t of pane.tabs) {
         const on = t === pane.activeTab;
         t.el.classList.toggle("active", on);
@@ -745,17 +775,18 @@ import { createKeyBar } from "./modules/key-bar.js";
         t.moveEl.title =
           paneIndex === 0 ? "이 탭을 오른쪽 창으로" : "이 탭을 왼쪽 창으로";
         t.moveEl.setAttribute(
-          "aria-label", `${t.name} ${AGENT_LABEL[t.agent]} 탭을 ${t.moveEl.title.slice(3)}`
+          "aria-label", label(t) + " 탭을 " + t.moveEl.title.slice(3)
         );
       }
     });
     document.body.classList.toggle("session-open", allTabs().length > 0);
+    document.body.classList.toggle("files-active", activeTab()?.agent === "sftp");
   }
 
   function activateTab(tab) {
     const pane = tab.pane;
     const previous = pane.activeTab;
-    if (previous && previous !== tab) previous.searchAddon.clearDecorations();
+    if (previous && previous !== tab) previous.searchAddon?.clearDecorations();
     pane.activeTab = tab;
     tab.unread = false;
     tab.el.classList.remove("unread");
@@ -773,12 +804,14 @@ import { createKeyBar } from "./modules/key-bar.js";
     setStatus(tab.statusCls, tab.statusText);
     fitTab(tab);
     refreshPaneSearch(pane);
-    tab.term.focus();
+    tab.term?.focus();
     renderProjects();
   }
 
-  function createTab(name, agent, pane) {
+  function createTerminal() {
     const term = new Terminal({
+      // 검색 결과를 표시하는 SearchAddon의 registerDecoration에 필요하다.
+      allowProposedApi: true,
       fontFamily: '"Cascadia Code", "D2Coding", Menlo, monospace',
       fontSize: getFontSize(),
       cursorBlink: true,
@@ -832,6 +865,11 @@ import { createKeyBar } from "./modules/key-bar.js";
       return true;
     });
 
+    return { term, fitAddon, searchAddon };
+  }
+
+  function createTab(name, agent, pane) {
+    const { term, fitAddon, searchAddon } = agent === "sftp" ? {} : createTerminal();
     const hostEl = document.createElement("div");
     hostEl.className = "term-host";
 
@@ -844,11 +882,9 @@ import { createKeyBar } from "./modules/key-bar.js";
 
     const nameEl = document.createElement("span");
     nameEl.className = "tab-name";
-    nameEl.textContent = name;
 
     const agentEl = document.createElement("span");
     agentEl.className = `tab-agent ${agent}`;
-    agentEl.textContent = AGENT_LABEL[agent];
 
     // 탭을 옆 창으로 보내는 버튼. 드래그 앤 드롭은 두지 않는다 — 터치에서
     // 드래그와 스크롤을 가려내는 비용이 얻는 것보다 크다.
@@ -857,22 +893,22 @@ import { createKeyBar } from "./modules/key-bar.js";
     moveEl.type = "button";
     moveEl.textContent = "→";
     moveEl.title = "이 탭을 옆 창으로 옮깁니다";
-    moveEl.setAttribute("aria-label", `${name} ${AGENT_LABEL[agent]} 탭을 옆 창으로`);
     moveEl.hidden = true;
 
     const closeEl = document.createElement("button");
     closeEl.className = "tab-close";
     closeEl.type = "button";
     closeEl.textContent = "×";
-    closeEl.setAttribute("aria-label", `${name} ${AGENT_LABEL[agent]} 탭 닫기`);
     // 탭을 닫아도 세션은 죽지 않는다. 소켓만 떨어지므로 서버는 grace 동안
     // 프로세스를 붙들고, 그 안에 다시 열면 화면째 복원된다.
-    closeEl.title = "탭 닫기 (세션은 유예 시간 동안 서버에 남아 있습니다)";
+    closeEl.title = term ? "탭 닫기 (세션은 유예 시간 동안 서버에 남아 있습니다)"
+      : "파일 탭 닫기 (전송 취소 및 SFTP 연결 종료)";
 
     el.append(dotEl, nameEl, agentEl, moveEl, closeEl);
 
     const tab = {
       name, agent, term, fitAddon, searchAddon, hostEl, el, dotEl, moveEl,
+      nameEl, agentEl, closeEl, failed: false,
       pane: null,
       ws: null,
       reconnectTimer: null,
@@ -883,7 +919,8 @@ import { createKeyBar } from "./modules/key-bar.js";
       unread: false,
       bell: false,
     };
-    searchAddon.onDidChangeResults((results) => paintSearchResults(tab, results));
+    labelTab(tab);
+    searchAddon?.onDidChangeResults((results) => paintSearchResults(tab, results));
 
     el.addEventListener("click", (e) => {
       if (e.target === closeEl || e.target === moveEl) return;
@@ -900,12 +937,12 @@ import { createKeyBar } from "./modules/key-bar.js";
       if (other) moveTabToPane(tab, other);
     });
     closeEl.addEventListener("click", () => closeTab(tab));
-    term.onData((data) => sendJson(tab, { type: "input", data: applyCtrl(data) }));
+    term?.onData((data) => sendJson(tab, { type: "input", data: applyCtrl(data) }));
     // 부름 판정은 xterm 파서가 한다 — 위 "대기 알림" 주석 참고.
-    term.onBell(() => onBell(tab));
+    term?.onBell(() => onBell(tab));
     // OSC 9은 데스크톱 알림 문자열이다. false를 돌려주면 xterm이 원래 하던
     // 처리(모르는 시퀀스는 무시)를 마저 하므로 화면에는 아무 영향이 없다.
-    term.parser.registerOscHandler(9, () => {
+    term?.parser.registerOscHandler(9, () => {
       onBell(tab);
       return false;
     });
@@ -919,8 +956,16 @@ import { createKeyBar } from "./modules/key-bar.js";
     pane.activeTab = tab;
     focusedPane = pane;
     paintPanes();
-    term.open(hostEl);
+    term?.open(hostEl);
+    if (term) tab.ime = installWebkitIme(term);
     setTabStatus(tab, "disconnected", "연결 안 됨");
+    if (!term) {
+      tab.files = createFileBrowser(hostEl, name, showLogin, (cls, message) => {
+        tab.failed = cls === "disconnected";
+        setTabStatus(tab, cls, cls === "connected" ? label(tab) + " 연결됨" : message);
+        renderProjects();
+      });
+    }
     return tab;
   }
 
@@ -932,7 +977,9 @@ import { createKeyBar } from "./modules/key-bar.js";
     clearTimeout(tab.reconnectTimer);
     if (tab.ws) tab.ws.close();
     tab.ws = null;
-    tab.term.dispose();
+    tab.files?.dispose();
+    tab.ime?.dispose();
+    tab.term?.dispose();
     tab.el.remove();
     tab.hostEl.remove();
     pane.tabs.splice(index, 1);
@@ -970,6 +1017,8 @@ import { createKeyBar } from "./modules/key-bar.js";
   // 히스토리가 다룰 일이 아니다. (replaceState는 hashchange도 쏘지 않는다.)
 
   function syncHash() {
+    // 처음 빈 pane에 포커스를 줄 때 복원에 필요한 주소를 지우지 않는다.
+    if (!hashRestored) return;
     const tab = activeTab();
     const hash = tab ? `#${encodeURIComponent(tab.name)}/${tab.agent}` : "";
     if (location.hash === hash) return;
@@ -990,6 +1039,11 @@ import { createKeyBar } from "./modules/key-bar.js";
       return; // 손으로 고친 주소
     }
     const agent = raw.slice(cut + 1);
+    const row = saved(name);
+    if (row) {
+      if (row.live && agent !== "sftp" && agent === agentFor(row)) openTab(name, agent, "attach");
+      return;
+    }
     const project = lastProjects.find((p) => p.name === name);
     if (!project || !(agent in AGENT_LABEL)) return;
     // 살아 있는 세션에만 다시 붙는다. 죽은 세션에 attach하면 새 세션이 뜨는데,
@@ -1003,6 +1057,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   // keydown에서 즉시 PTY 입력을 보내므로 캡처 단계에서 막아야 한다. 맥의 Ctrl+F는
   // 터미널의 forward-char로 남기고 브라우저 관례대로 ⌘F만 검색에 쓴다.
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     if (!focusedPane) return;
     if (e.key === "Escape" && !focusedPane.searchEl.hidden) {
       e.preventDefault();
@@ -1015,7 +1070,7 @@ import { createKeyBar } from "./modules/key-bar.js";
       : e.ctrlKey && !e.metaKey;
     const findKey = e.code === "KeyF" || e.key.toLowerCase() === "f";
     if (!findModifier || e.altKey || e.shiftKey || !findKey) return;
-    if (!focusedPane.activeTab) return;
+    if (!focusedPane.activeTab?.term) return;
     e.preventDefault();
     e.stopPropagation();
     openSearch(focusedPane);
@@ -1025,6 +1080,7 @@ import { createKeyBar } from "./modules/key-bar.js";
   // 캡처 단계에서 가로채야 터미널로 흘러 들어가지 않는다. Ctrl+Alt 조합은 Claude
   // TUI와 셸이 쓰는 키(Esc, Ctrl-C, 방향키, Alt+방향키)와 겹치지 않는 자리다.
   document.addEventListener("keydown", (e) => {
+    if (document.querySelector("dialog[open]")) return;
     if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey) return;
     let delta = 0;
     if (e.key === "ArrowRight") delta = 1;
@@ -1047,7 +1103,9 @@ import { createKeyBar } from "./modules/key-bar.js";
     if (tab.ws) tab.ws.close();
     clearTimeout(tab.reconnectTimer);
 
+    tab.ime?.clear();
     tab.term.reset();
+    tab.failed = false;
     setTabStatus(tab, "connecting", "연결 중…");
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
@@ -1058,10 +1116,11 @@ import { createKeyBar } from "./modules/key-bar.js";
     sock.binaryType = "arraybuffer";
     tab.ws = sock;
     tab.intentionalClose = false;
+    renderProjects();
 
     sock.onopen = () => {
       tab.reconnectAttempts = 0;
-      setTabStatus(tab, "connected", `연결됨: ${tab.name} (${AGENT_LABEL[tab.agent]})`);
+      setTabStatus(tab, "connected", label(tab) + " 연결됨");
       fitTab(tab);
       renderProjects();
     };
@@ -1072,6 +1131,7 @@ import { createKeyBar } from "./modules/key-bar.js";
         if (msg.type === "status") {
           tab.term.write(`\r\n${noticeSgr("info")}[W-Term] ${msg.message}\x1b[0m\r\n`);
         } else if (msg.type === "exit") {
+          tab.failed = msg.code === 255 && !!saved(tab.name)?.server_id;
           tab.intentionalClose = true;
           tab.term.write(
             `\r\n${noticeSgr("alert")}[W-Term] 세션이 종료되었습니다 (exit=${msg.code}).\x1b[0m\r\n`
@@ -1090,8 +1150,8 @@ import { createKeyBar } from "./modules/key-bar.js";
 
     sock.onclose = (ev) => {
       if (tab.ws !== sock) return; // 이미 다른 연결로 교체됨
+      tab.ime?.clear();
       tab.ws = null;
-      renderProjects();
       // 오리진 거절(4403)은 여기로 오지 않는다. 서버가 accept 전에 닫아 핸드셰이크가
       // HTTP 403으로 끝나고, 브라우저는 그것을 1006으로만 알려준다. 아래 재연결
       // 경로를 타고 "재연결 실패"로 끝나며, 원인은 서버 로그에 남는다.
@@ -1100,7 +1160,9 @@ import { createKeyBar } from "./modules/key-bar.js";
         ev.code === 4404 || ev.code === 4400 || ev.code === 4408 || ev.code === 4409 ||
         ev.code === 4410
       ) {
-        setTabStatus(tab, "disconnected", "연결 종료");
+        tab.failed ||= [4404, 4400, 4410].includes(ev.code);
+        setTabStatus(tab, "disconnected", tab.failed ? label(tab) + " 접속 실패" : "연결 종료");
+        renderProjects();
         if (ev.code === 4000)
           tab.term.write(`\r\n${noticeSgr("alert")}[W-Term] 다른 클라이언트가 연결하여 종료되었습니다.\x1b[0m\r\n`);
         if (ev.code === 4401) showLogin("인증이 만료되었습니다. 다시 로그인하세요.");
@@ -1117,10 +1179,12 @@ import { createKeyBar } from "./modules/key-bar.js";
         tab.reconnectAttempts += 1;
         const delay = Math.min(1000 * tab.reconnectAttempts, 5000);
         setTabStatus(tab, "connecting", `재연결 시도 중… (${tab.reconnectAttempts})`);
-        tab.reconnectTimer = setTimeout(() => connect(tab, "continue"), delay);
+        tab.reconnectTimer = setTimeout(() => connect(tab, saved(tab.name) ? "attach" : "continue"), delay);
       } else {
+        tab.failed = true;
         setTabStatus(tab, "disconnected", "재연결 실패");
       }
+      renderProjects();
     };
   }
 
@@ -1130,15 +1194,24 @@ import { createKeyBar } from "./modules/key-bar.js";
     // 새로 여는 것은 포커스된 창이다.
     const tab = findTab(name, agent) || createTab(name, agent, focusedPane);
     activateTab(tab);
-    if (mode) connect(tab, mode);
+    if (mode && tab.term) connect(tab, mode);
     return tab;
   }
 
   // ── 프로젝트 목록 ──────────────────────────────────────────────────
 
-  function applyProjects(projects) {
-    if (!Array.isArray(projects)) return;
+  function applyProjects(projects, servers = [], connections = []) {
+    if (![projects, servers, connections].every(Array.isArray)) return;
     lastProjects = projects;
+    const previous = catalog;
+    catalog = { servers, connections };
+    for (const tab of allTabs()) {
+      const row = saved(tab.name);
+      if (row && agentFor(row) === tab.agent) labelTab(tab);
+      else if (previous.connections.some(item => item.id === tab.name)) closeTab(tab, { refresh: false });
+    }
+    paintPanes();
+    projectSidebar.syncStatus();
     renderProjects();
     // 복원은 목록을 받은 뒤에야 할 수 있다 — 그 세션이 아직 살아 있는지를
     // 여기서만 알 수 있기 때문이다. 첫 스냅샷에서 한 번만 시도한다(인증이
@@ -1146,16 +1219,19 @@ import { createKeyBar } from "./modules/key-bar.js";
     if (!hashRestored) {
       hashRestored = true;
       restoreFromHash();
+      syncHash();
     }
   }
 
   const projectSidebar = createProjectSidebar({
     root: projectListEl,
     getProjects: () => lastProjects,
+    getCatalog: () => catalog,
     getActiveTab: activeTab,
     findTab,
     activateTab,
     openTab,
+    closeTab,
     showLogin,
   });
 

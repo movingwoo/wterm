@@ -9,9 +9,20 @@
 </head>
 <body>
   <aside id="sidebar">
-    <h1>W-Term</h1>
-    <div id="project-list"></div>
-    <div id="conn-status" class="disconnected">연결 안 됨</div>
+    <header class="sidebar-head">
+      <h1>W-Term</h1>
+      <button id="manage-servers" type="button">서버 관리</button>
+    </header>
+    <button id="add-connection" type="button">연결 추가</button>
+    <div id="sync-status" role="status" hidden></div>
+    <div id="project-list">
+      <div id="connection-list" aria-label="저장한 연결"></div>
+      <details id="legacy-projects" hidden>
+        <summary>기존 프로젝트</summary>
+        <div class="legacy-list"></div>
+      </details>
+    </div>
+    <div id="conn-status" class="disconnected" role="status">연결 안 됨</div>
     <!-- 시스템/라이트/다크. 버튼은 modules/theme.js가 채운다. -->
     <div id="theme-picker" role="group" aria-label="테마"></div>
     <!-- 권한 요청은 클릭에서만 띄운다. Safari는 사용자 제스처 없는
@@ -37,6 +48,62 @@
     <!-- 폰 소프트 키보드에 없는 키들. 버튼은 modules/key-bar.js가 채운다. -->
     <div id="key-bar" role="toolbar" aria-label="터미널 특수키"></div>
   </main>
+  <dialog id="connection-editor" aria-labelledby="editor-title">
+    <form autocomplete="off">
+      <header>
+        <h2 id="editor-title">연결 추가</h2>
+        <button type="button" class="dismiss" aria-label="닫기">×</button>
+      </header>
+      <section id="editor-actions" hidden></section>
+      <fieldset id="connection-fields">
+        <fieldset class="method-picker">
+          <legend>접속 방식</legend>
+          <label><input type="radio" name="method" value="ssh" checked><span>SSH</span></label>
+          <label><input type="radio" name="method" value="sftp"><span>SFTP</span></label>
+          <label><input type="radio" name="method" value="claude"><span>Claude</span></label>
+          <label><input type="radio" name="method" value="codex"><span>Codex</span></label>
+          <label><input type="radio" name="method" value="shell"><span>로컬 셸</span></label>
+        </fieldset>
+        <label>연결 이름<input name="label" required maxlength="80" placeholder="예) 개발 터미널"></label>
+        <label>서버<select name="server"></select></label>
+      </fieldset>
+      <fieldset id="server-fields">
+        <legend>서버 정보</legend>
+        <label>서버 이름<input name="serverName" maxlength="80" placeholder="비우면 접속 주소 사용"></label>
+        <div class="field-pair">
+          <label>호스트 또는 SSH 별칭<input name="host" required maxlength="253" autocapitalize="none" spellcheck="false" placeholder="devbox"></label>
+          <label>포트<input name="port" type="number" min="1" max="65535" inputmode="numeric" placeholder="기본값"></label>
+        </div>
+        <div class="field-pair">
+          <label>원격 사용자<input name="user" maxlength="64" autocapitalize="none" spellcheck="false" placeholder="SSH 설정 또는 로컬 계정"></label>
+          <label>인증 방식<select name="auth">
+            <option value="auto">자동</option>
+            <option value="key">SSH 키만</option>
+            <option value="password">접속 시 비밀번호</option>
+          </select></label>
+        </div>
+        <label>키 파일 이름<input name="identity" maxlength="128" autocapitalize="none" spellcheck="false" placeholder="SSH 설정 또는 에이전트 사용">
+          <small>W-Term 서버의 ~/.ssh 폴더에 있는 파일 이름만 입력하세요.</small>
+        </label>
+        <small id="auto-auth-hint">W-Term 서버의 SSH 키와 에이전트를 먼저 사용합니다. 키로 로그인할 수 없으면 서버가 허용할 때 비밀번호를 묻습니다.</small>
+        <small>처음 연결할 때 서버 지문을 확인하고 승인하세요. 등록한 지문이 바뀌면 연결을 차단합니다.</small>
+      </fieldset>
+      <fieldset id="start-fields">
+        <label>시작 폴더<input name="path" maxlength="2048" autocapitalize="none" spellcheck="false" placeholder="홈 폴더"></label>
+        <label>AI 시작 동작<select name="start">
+          <option value="continue">최근 대화 이어하기</option>
+          <option value="resume">대화 목록에서 선택</option>
+          <option value="attach">새 세션 시작</option>
+        </select></label>
+      </fieldset>
+      <p id="editor-hint" hidden></p>
+      <p id="editor-error" role="alert" hidden></p>
+      <footer>
+        <button type="button" class="cancel">취소</button>
+        <button type="submit" class="primary">저장</button>
+      </footer>
+    </form>
+  </dialog>
   <div id="login-overlay">
     <form id="login-form">
       <h2>W-Term</h2>

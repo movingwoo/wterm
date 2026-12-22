@@ -43,10 +43,17 @@ jobs:
 
       # projects.json에는 argon2 패스워드 해시가 들어 있고 PEM은 개인키다.
       # .gitignore가 이미 막고 있지만, 한 번 커밋되면 되돌리기 어려운 종류다.
-      - name: 비밀 파일이 커밋되지 않았는지
+      # 연결 DB를 복사하거나 git add -f로 추가한 경우도 저장소의 규칙으로 검사한다.
+      - name: 운영 설정, SSH 키, 연결 DB와 로컬 산출물 점검
         run: |
-          leaked="$(git ls-files 'projects.json' 'projects.*.json' '*.pem' '*.key' \
-            | grep -v '^projects.example.json$' || true)"
+          for path in projects.json projects.local.json projects.json.bak key.pem host.key \
+                      .ssh/id_ed25519 .env data/connections.sqlite3 backup/connections.sqlite3-wal; do
+            git check-ignore --no-index --quiet -- "$path" || {
+              echo "제외 규칙이 누락됐습니다. $path" >&2
+              exit 1
+            }
+          done
+          leaked="$(git ls-files --cached --ignored --exclude-from=.gitignore)"
           if [ -n "$leaked" ]; then
             echo "커밋되면 안 되는 파일이 추적되고 있습니다:" >&2
             echo "$leaked" >&2

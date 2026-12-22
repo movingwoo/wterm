@@ -31,7 +31,7 @@ export function createProjectStatusChannel({
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const current = new WebSocket(`${proto}://${location.host}/api/projects/ws`);
     socket = current;
-    if (!hasProjects()) onWaiting("프로젝트 상태 연결 중…");
+    if (!hasProjects()) onWaiting("연결 목록 불러오는 중…");
 
     current.onopen = () => {
       if (socket !== current) return;
@@ -39,12 +39,14 @@ export function createProjectStatusChannel({
     };
     current.onmessage = (event) => {
       if (socket !== current || typeof event.data !== "string") return;
+      let message;
       try {
-        const message = JSON.parse(event.data);
-        if (message.type === "projects") onProjects(message.projects);
+        message = JSON.parse(event.data);
       } catch {
         // 잘못된 프레임 하나가 상태 채널의 재연결까지 깨뜨리지는 않는다.
+        return;
       }
+      if (message?.type === "projects") onProjects(message.projects, message.servers, message.connections);
     };
     current.onclose = (event) => {
       if (socket !== current) return;
@@ -59,7 +61,7 @@ export function createProjectStatusChannel({
       // 횟수에는 상한을 두지 않는다.
       reconnectAttempts += 1;
       const delay = Math.min(1000 * reconnectAttempts, 5000);
-      if (!hasProjects()) onWaiting("프로젝트 상태에 다시 연결하는 중…");
+      onWaiting("목록 동기화 중단 · 다시 연결하는 중…");
       reconnectTimer = setTimeout(connect, delay);
     };
   }

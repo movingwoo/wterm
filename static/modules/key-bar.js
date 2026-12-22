@@ -129,6 +129,7 @@ export function createKeyBar({
       ctrlKey = button;
       button.setAttribute("aria-pressed", "false");
       button.addEventListener("click", () => {
+        getActiveTab()?.ime?.flush();
         setCtrlArmed(!ctrlArmed);
         focusActiveTab();
       });
@@ -136,6 +137,7 @@ export function createKeyBar({
       button.addEventListener("click", () => {
         const tab = getActiveTab();
         if (!tab) return;
+        tab.ime?.flush();
         setCtrlArmed(false);
         sendJson(tab, { type: "input", data: sequence });
         tab.term.focus();
