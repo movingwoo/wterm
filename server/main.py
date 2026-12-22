@@ -1,4 +1,4 @@
-"""W-Term: Claude Code 웹 원격 제어 서버.
+"""W-Term: SSH·SFTP·로컬 셸 웹 서버.
 
 실행: .venv/bin/uvicorn server.main:app --host <host> --port <port>
 또는: .venv/bin/python -m server  (projects.json의 host/port 사용)
@@ -37,14 +37,7 @@ from .config import CONFIG_PATH, load_config
 from .connections import Catalog, CatalogError
 from .project_status import ProjectStatusHub
 from .sftp import serve as serve_sftp
-from .session import (
-    HISTORY_CHECK_CLOSE_CODE,
-    HistoryState,
-    SessionManager,
-    has_codex_history,
-    latest_session_id,
-    remote_has_history,
-)
+from .session import SessionManager
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
@@ -257,7 +250,7 @@ async def list_projects(request: Request):
     """상태 채널과 같은 현재 스냅샷을 반환하는 단발성 API."""
     if not auth.is_authed(request.cookies):
         return JSONResponse({"error": "unauthorized"}, status_code=401)
-    return await project_status.snapshot()
+    return project_status.snapshot()
 
 
 @app.websocket("/api/projects/ws")
@@ -400,12 +393,8 @@ async def sftp_ws(ws: WebSocket, project: str = ""):
         _audit("sftp-close", client=client, project=project)
 
 
-WS_MODES = ("attach", "new", "resume", "continue")
-AGENTS = ("claude", "codex", "shell")
-
-
 @app.post("/api/session/end")
-async def end_session(request: Request, project: str, agent: str = "claude"):
+async def end_session(request: Request, project: str, agent: str = "shell"):
     """라이브 세션을 지금 종료한다 (사이드바의 "종료" 버튼).
 
     이전에는 세션을 끝낼 방법이 "새 세션"으로 덮어쓰거나 유예가 만료되기를
@@ -436,7 +425,7 @@ async def end_session(request: Request, project: str, agent: str = "claude"):
     if catalog.resolve(project) is None:
         _audit("session-end-reject", reason="unknown-project", client=client, project=project)
         return JSONResponse({"ok": False}, status_code=404)
-    if agent not in AGENTS or not catalog.allows(project, agent):
+    if agent != "shell" or not catalog.allows(project, agent):
         _audit("session-end-reject", reason="bad-agent", client=client, agent=agent)
         return JSONResponse({"ok": False}, status_code=400)
     # 이미 없는 세션이어도 200이다. 종료 버튼을 누른 사람이 원한 상태가 곧
@@ -449,21 +438,11 @@ async def end_session(request: Request, project: str, agent: str = "claude"):
 @app.websocket("/ws/{project_name}")
 async def terminal_ws(
     ws: WebSocket, project_name: str, mode: str = "attach",
-    agent: str = "claude", shell: bool = False
+    agent: str = "shell",
 ):
-    """터미널 WebSocket.
+    """로컬 또는 SSH 셸을 연다. 기본 동작은 라이브 세션 재접속이다.
 
-    mode:
-      - "new":      기존 라이브 세션이 있으면 종료하고 새 claude 세션 시작
-      - "resume":   라이브 세션이 있으면 재접속, 없으면 `claude --resume`
-                    (터미널 안에서 전체 세션 목록 중 선택)
-      - "continue": 라이브 세션이 있으면 재접속, 없으면 `claude -c`
-                    (최근 세션 자동 이어하기 — 자동 재연결용)
-      - "attach":   라이브 세션이 있으면 재접속, 없으면 새 세션 시작
-
-    shell=1이면 claude 대신 프로젝트 cwd에서 로그인 셸을 띄운다 (ssh 프로젝트면
-    원격 셸). 세션 키가 "<name>#shell"로 분리되어 claude 세션과 동시에 유지되고,
-    셸에는 이어하기 개념이 없어 mode는 재접속(라이브) 아니면 새 기동으로만 동작한다.
+    기존 shell=1 주소도 기본 셸을 사용한다. 명시한 agent는 항상 검사한다.
 
     프로토콜:
       클라이언트→서버: JSON 텍스트 {"type":"input","data":str} | {"type":"resize","cols":N,"rows":M}
@@ -488,7 +467,7 @@ async def terminal_ws(
     # 앱이 원인을 알고 재연결을 멈춘다(4403만 위에서 예외적으로 먼저 닫는다).
     await ws.accept()
 
-    # 인증을 프로젝트/에이전트 검사보다 먼저 본다. 순서가 반대면 인증 없는 상대가
+    # 인증을 프로젝트/접속 방식 검사보다 먼저 본다. 순서가 반대면 인증 없는 상대가
     # 4404/4400 여부로 화이트리스트에 무엇이 있는지 떠볼 수 있다.
     if not auth.is_authed(ws.cookies):
         _audit_throttled("ws-reject", client, "unauthorized", project=project_name)
@@ -501,16 +480,14 @@ async def terminal_ws(
         await ws.close(code=4404, reason="화이트리스트에 없는 프로젝트")
         return
 
-    if shell:
-        agent = "shell"
-    if agent not in AGENTS or not catalog.allows(project_name, agent):
+    if agent != "shell" or not catalog.allows(project_name, agent):
         _audit("ws-reject", reason="bad-agent", client=client, agent=agent)
-        await ws.close(code=4400, reason="지원하지 않는 에이전트")
+        await ws.close(code=4400, reason="지원하지 않는 접속 방식")
         return
 
-    # mode도 값을 확인한다. 아래에서 알 수 없는 값은 attach로 떨어지므로 동작에는
-    # 문제가 없지만, 검증 없이 감사 기록에 실리는 필드를 남겨두지 않는다.
-    if mode not in WS_MODES:
+    # 연결 요청만으로 이미 실행 중인 셸을 교체하지 않는다. 종료에는 별도의
+    # 인증된 POST가 필요하다. 이전 클라이언트의 시작 옵션도 여기서 거부한다.
+    if mode != "attach":
         _audit("ws-reject", reason="bad-mode", client=client, mode=mode)
         await ws.close(code=4400, reason="지원하지 않는 모드")
         return
@@ -526,66 +503,19 @@ async def terminal_ws(
             await ws.close(code=4401)
             return
         saved = catalog.connections.get(project_name)
-        if saved and mode == "attach":
-            mode = saved["start"]
         session = manager.get_live(session_key)
-        if session is not None and mode != "new":
+        if session is not None:
             action = "reattach"
-            await session.attach(ws)
-            session.send_status("실행 중인 세션에 재접속했습니다.")
-        elif agent == "shell":
+            message = "실행 중인 세션에 재접속했습니다."
+        else:
             action = "start"
-            session = await manager.start_locked(
-                session_key, project.path, ssh=project.ssh, agent="shell",
+            session = manager.start_locked(
+                session_key, project.path, ssh=project.ssh,
                 project_env=project.env, transport=project.transport,
             )
-            await session.attach(ws)
-            session.send_status("셸 세션을 시작합니다.")
-        else:
-            if mode not in ("resume", "continue"):
-                has_history = False
-            elif project.ssh is not None:
-                history = await remote_has_history(project.ssh, project.path, agent, project.transport)
-                if history is HistoryState.ERROR:
-                    message = (
-                        "원격 세션 기록을 확인하지 못했습니다. 연결·인증·호스트 키를 "
-                        "확인한 뒤 다시 시도하세요."
-                    )
-                    await ws.send_text(json.dumps({"type": "status", "message": message}))
-                    await ws.close(
-                        code=HISTORY_CHECK_CLOSE_CODE,
-                        reason="원격 기록 확인 실패",
-                    )
-                    _audit(
-                        "ws-open-failed", client=client, project=project_name,
-                        agent=agent, mode=mode, reason="history-check", remote=None if saved else project.ssh,
-                    )
-                    return
-                has_history = history is HistoryState.PRESENT
-            elif agent == "codex":
-                has_history = await has_codex_history(project.path)
-            else:
-                has_history = latest_session_id(project.path) is not None
-            if mode == "resume" and has_history:
-                action = "resume"
-                extra_args = ["resume"] if agent == "codex" else ["--resume"]
-                msg = "이어할 세션을 목록에서 선택하세요."
-            elif mode == "continue" and has_history:
-                action = "continue"
-                extra_args = ["resume", "--last"] if agent == "codex" else ["--continue"]
-                msg = "가장 최근 세션을 이어합니다."
-            elif mode in ("resume", "continue"):
-                action = "start"
-                extra_args, msg = None, "이어할 세션 기록이 없어 새 세션을 시작합니다."
-            else:
-                action = "start"
-                extra_args, msg = None, "새 세션을 시작합니다."
-            session = await manager.start_locked(
-                session_key, project.path, extra_args, ssh=project.ssh, agent=agent,
-                command_args=project.args_for(agent), project_env=project.env, transport=project.transport,
-            )
-            await session.attach(ws)
-            session.send_status(msg)
+            message = "셸 세션을 시작합니다."
+        await session.attach(ws)
+        session.send_status(message)
 
     # 사후 조사에서 가장 중요한 줄. "어느 시각에 어느 프로젝트에서 무엇이 떴나"가
     # 여기 남는다. 실행된 명령이나 터미널 내용은 남기지 않는다.
@@ -712,7 +642,7 @@ def _setup_tls():
 # 방법은 `fcntl.lockf`(POSIX 권고 잠금)다. 파일에 적힌 pid를 보고 `kill -0`으로
 # 살아있는지 확인하는 방식과 달리, 프로세스가 어떻게 죽든 커널이 잠금을 놓아주므로
 # stale pid 판정 자체가 필요 없다. 잠금은 프로세스 단위라 fork한 PTY 자식은
-# 물려받지 않고, `os.open`은 기본이 close-on-exec이라 exec된 claude/셸에도 남지 않는다.
+# 물려받지 않고, `os.open`은 기본이 close-on-exec이라 exec된 셸에도 남지 않는다.
 
 _pid_fd: int | None = None
 

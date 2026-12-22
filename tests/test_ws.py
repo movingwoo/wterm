@@ -21,65 +21,17 @@ from websockets.sync.client import connect
 RECV_TIMEOUT = 20.0
 
 
-@pytest.mark.parametrize(
-    ("agent", "command_args", "extra_args", "expected"),
-    [
-        (
-            "claude",
-            ["--model", "sonnet"],
-            ["--resume"],
-            [
-                "claude",
-                "--model",
-                "sonnet",
-                "--settings",
-                '{"preferredNotifChannel":"terminal_bell"}',
-                "--resume",
-            ],
-        ),
-        (
-            "codex",
-            ["-c", "tui.notifications=false", "--model", "gpt-5.4"],
-            ["resume", "--last"],
-            [
-                "codex", "-c", "tui.notifications=false", "--model", "gpt-5.4",
-                "-c", "tui.notifications=true", "resume", "--last",
-            ],
-        ),
-    ],
-)
-def test_agent_commands_pin_notification_channel(
-    agent, command_args, extra_args, expected
-):
-    """알림 플래그는 사용자 설정이 아니라 이 세션의 프로세스에만 붙는다.
-
-    둘 다 기본값으로는 wterm의 PTY 안에서 조용하므로 플래그 하나가 빠져도 기능
-    전체가 아무 표시 없이 사라진다. 새 세션뿐 아니라 resume 인자가 그 뒤에 그대로
-    보존되는지도 함께 고정한다.
-    """
+def test_remote_command_quotes_project_environment():
+    """원격 설정값은 셸 코드가 아니라 env argv 한 요소로 도착해야 한다."""
     session = object.__new__(Session)
-    session.agent = agent
-    session.command_args = command_args
-    assert session._agent_cmd(extra_args) == expected
-
-
-def test_remote_command_quotes_project_args_and_environment():
-    """원격 설정값은 셸 코드가 아니라 env/CLI argv 한 요소로 도착해야 한다."""
-    session = object.__new__(Session)
-    session.agent = "codex"
     session.ssh = "user@remote"
+    session.transport = None
     session.cwd = "/work/a project"
-    session.command_args = ["--model", "configured model"]
     session.project_env = {"PROJECT_VALUE": "space ; $(not-a-command)"}
 
-    base = [
-        "env", "PROJECT_VALUE=space ; $(not-a-command)",
-        "codex", "--model", "configured model",
-        "-c", "tui.notifications=true", "resume", "--last",
-    ]
+    base = ["env", "PROJECT_VALUE=space ; $(not-a-command)", "bash", "-l"]
     inner = f"cd {shlex.quote(session.cwd)} && exec {shlex.join(base)}"
-    expected = ["ssh", "-t", "user@remote", f"exec bash -lc {shlex.quote(inner)}"]
-    assert session._command(["resume", "--last"]) == expected
+    assert session._command() == ["ssh", "-t", "user@remote", inner]
 
 
 def ws_connect(h, path: str, *, token: str | None = None, origin: str | None = ""):
@@ -272,7 +224,9 @@ def test_bad_origin_fails_handshake(start_server, origin):
     "path, code",
     [
         ("/ws/not-whitelisted", 4404),   # 화이트리스트 밖
-        ("/ws/demo?agent=bogus", 4400),  # 지원하지 않는 에이전트
+        ("/ws/demo?agent=bogus", 4400),  # 지원하지 않는 접속 방식
+        ("/ws/demo?mode=resume", 4400),
+        ("/ws/demo?mode=continue", 4400),
     ],
 )
 def test_rejected_after_accept_delivers_close_code(start_server, path, code):
@@ -327,7 +281,7 @@ def test_project_status_websocket_pushes_session_lifecycle(start_server):
     client = h.client(headers={"Origin": h.origin, "Cookie": f"wterm_token={token}"})
 
     with ws_connect(h, "/api/projects/ws", token=token) as state:
-        project_status(state, live=False, codex_live=False, shell_live=False)
+        project_status(state, shell_live=False)
 
         # 자연 종료는 Session._handle_exit 경로다.
         with ws_connect(h, "/ws/demo?agent=shell", token=token) as shell:
@@ -355,8 +309,8 @@ def test_shell_session_roundtrip(start_server):
         assert "셸" in status_message(ws)
 
         # 입력이 실제로 실행된다 (에코된 입력 자체와 구별되는 출력을 쓴다).
-        send_line(ws, "echo WTERM-$((21 * 2))-OK")
-        recv_until(ws, "WTERM-42-OK")
+        send_line(ws, r"printf '\033[32mWTERM-%s-OK\033[0m\n' $((21 * 2))")
+        recv_until(ws, "\x1b[32mWTERM-42-OK\x1b[0m")
 
         # 리사이즈가 PTY의 winsize까지 내려간다.
         ws.send(json.dumps({"type": "resize", "cols": 100, "rows": 40}))
@@ -366,63 +320,37 @@ def test_shell_session_roundtrip(start_server):
         status = h.client(headers={"Origin": h.origin, "Cookie": f"wterm_token={token}"})
         (demo,) = status.get("/api/projects").json()
         assert demo["shell_live"] is True
-        assert demo["live"] is False  # claude 세션과 키가 분리되어 있다
 
         end_shell(ws)
 
 
-def test_project_args_and_environment_reach_local_session(
+def test_default_session_is_a_login_shell_and_only_receives_project_env(
     start_server, project_dir
 ):
-    """projects.json → route → PTY의 실제 argv/env를 끝까지 왕복한다.
-
-    API 응답에는 설정을 싣지 않는다. 환경변수나 실행 인자에는 토큰이 들어갈 수
-    있으므로 프로젝트 목록으로 브라우저에 노출되면 안 된다.
-    """
-    bin_dir = project_dir / "test-bin"
-    bin_dir.mkdir()
-    fake_claude = bin_dir / "claude"
-    fake_claude.write_text(
+    """기존 설정이 있어도 셸에는 -l과 프로젝트 환경만 전달한다."""
+    shell = project_dir / "test-login-shell"
+    shell.write_text(
         "#!/bin/sh\n"
         "printf 'ARGS='\n"
-        "for arg in \"$@\"; do printf '<%s>' \"$arg\"; done\n"
-        "printf '\\r\\nPROJECT_ENV=<%s>\\r\\n' \"$WTERM_PROJECT_VALUE\"\n"
-        "sleep 0.2\n",
+        'for arg in "$@"; do printf "<%s>" "$arg"; done\n'
+        'printf "\\nPROJECT_ENV=<%s>\\n" "$WTERM_PROJECT_VALUE"\n'
+        'exec /bin/bash "$@"\n',
         encoding="utf-8",
     )
-    fake_claude.chmod(0o755)
-
+    shell.chmod(0o755)
     h = start_server(
-        env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
-        projects=[
-            {
-                "name": "demo",
-                "path": str(project_dir),
-                "args": {"claude": ["--model", "configured model"]},
-                "env": {"WTERM_PROJECT_VALUE": "space;$HOME"},
-            }
-        ],
+        env={"SHELL": str(shell)},
+        projects=[{
+            "name": "demo", "path": str(project_dir),
+            "args": {"claude": ["--model", "configured model"]},
+            "env": {"WTERM_PROJECT_VALUE": "space;$HOME"},
+        }],
     )
-    token = h.login()
-    with ws_connect(h, "/ws/demo?agent=claude&mode=new", token=token) as ws:
-        status_message(ws)
+    with ws_connect(h, "/ws/demo", token=h.login()) as ws:
+        assert "셸" in status_message(ws)
         seen = recv_until(ws, "PROJECT_ENV=<space;$HOME>")
-        assert "ARGS=<--model><configured model>" in seen
-        assert '<--settings><{"preferredNotifChannel":"terminal_bell"}>' in seen
-
-        while True:
-            msg = ws.recv(timeout=RECV_TIMEOUT)
-            if isinstance(msg, bytes):
-                continue
-            payload = json.loads(msg)
-            if payload["type"] == "exit":
-                assert payload["code"] == 0
-                break
-
-    with h.client(headers={"Origin": h.origin, "Cookie": f"wterm_token={token}"}) as c:
-        (project,) = c.get("/api/projects").json()
-    assert "args" not in project
-    assert "env" not in project
+        assert seen.splitlines()[0] == "ARGS=<-l>"
+        end_shell(ws)
 
 
 def test_malformed_messages_do_not_kill_the_session(start_server):
@@ -505,14 +433,11 @@ def test_two_concurrent_attach_requests_leave_exactly_one_owner(start_server):
     assert 4000 in [value for kind, value in outcomes if kind == "closed"], outcomes
 
 
-def test_two_concurrent_new_requests_do_not_cross_session_registration(start_server):
-    """동시 new가 같은 기존 세션을 겹쳐 종료하거나 두 PTY를 map에 남기지 않는다."""
+def test_two_concurrent_first_connections_register_one_session(start_server):
+    """라이브 세션이 없을 때 동시 접속해도 셸을 하나만 등록하고 마지막 소켓만 소유한다."""
     h = start_server()
     token = h.login()
-    with ws_connect(h, "/ws/demo?agent=shell", token=token) as initial:
-        status_message(initial)
-
-    outcomes = race_two_connections(h, token, "/ws/demo?agent=shell&mode=new")
+    outcomes = race_two_connections(h, token, "/ws/demo")
     assert len([value for kind, value in outcomes if kind == "owner"]) == 1, outcomes
     assert 4000 in [value for kind, value in outcomes if kind == "closed"], outcomes
 
@@ -522,8 +447,8 @@ def test_two_concurrent_new_requests_do_not_cross_session_registration(start_ser
     assert c.post("/api/session/end?project=demo&agent=shell", timeout=40).json()["ended"]
 
 
-def test_concurrent_new_and_end_have_a_linearizable_result(start_server):
-    """new/end의 순서가 어느 쪽이든 결과는 그 한 순서로 설명 가능해야 한다."""
+def test_concurrent_attach_and_end_have_a_linearizable_result(start_server):
+    """attach/end의 순서가 어느 쪽이든 결과는 그 한 순서로 설명 가능해야 한다."""
     h = start_server()
     token = h.login()
     c = h.client(headers={"Origin": h.origin, "Cookie": f"wterm_token={token}"})
@@ -533,11 +458,15 @@ def test_concurrent_new_and_end_have_a_linearizable_result(start_server):
     barrier = threading.Barrier(3)
     result: dict[str, object] = {}
 
-    def open_new() -> None:
+    def open_shell() -> None:
         barrier.wait()
         try:
-            with ws_connect(h, "/ws/demo?agent=shell&mode=new", token=token) as ws:
+            with ws_connect(h, "/ws/demo?agent=shell&mode=attach", token=token) as ws:
                 result["status"] = status_message(ws)
+                if "재접속" in result["status"]:
+                    # attach가 먼저였다. 뒤따르는 명시적 종료가 이 소켓을 닫아야 한다.
+                    while True:
+                        ws.recv(timeout=RECV_TIMEOUT)
                 send_line(ws, "echo NEW-SURVIVED")
                 recv_until(ws, "NEW-SURVIVED", timeout=5)
                 result["new_live"] = True
@@ -550,7 +479,7 @@ def test_concurrent_new_and_end_have_a_linearizable_result(start_server):
             "/api/session/end?project=demo&agent=shell", timeout=40
         ).json()["ended"]
 
-    threads = [threading.Thread(target=open_new), threading.Thread(target=end_current)]
+    threads = [threading.Thread(target=open_shell), threading.Thread(target=end_current)]
     for thread in threads:
         thread.start()
     barrier.wait()
@@ -561,10 +490,11 @@ def test_concurrent_new_and_end_have_a_linearizable_result(start_server):
     assert result["ended"] is True
     (demo,) = c.get("/api/projects").json()
     if result.get("new_live"):
-        assert demo["shell_live"] is True  # end → new
+        assert "시작" in result["status"]
+        assert demo["shell_live"] is True  # end → attach
         c.post("/api/session/end?project=demo&agent=shell", timeout=40)
     else:
-        assert result.get("new_close") == 4409  # new → end
+        assert result.get("new_close") == 4409  # attach → end
         assert demo["shell_live"] is False
 
 
@@ -604,11 +534,11 @@ def test_login_shell_falls_back_to_passwd_entry(start_server):
         end_shell(ws)
 
 
-def test_missing_agent_binary_reports_exit(start_server):
-    """claude/codex가 PATH에 없는 환경(데몬에서 흔한 사고)에서 exit로 알려준다."""
-    h = start_server(env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+def test_missing_shell_binary_reports_exit(start_server):
+    """실행할 로그인 셸이 없으면 종료 코드를 알려준다."""
+    h = start_server(env={"SHELL": "/no-such-directory/missing-shell"})
     token = h.login()
-    with ws_connect(h, "/ws/demo?agent=claude&mode=new", token=token) as ws:
+    with ws_connect(h, "/ws/demo", token=token) as ws:
         deadline = time.monotonic() + RECV_TIMEOUT
         while time.monotonic() < deadline:
             msg = ws.recv(timeout=max(0.1, deadline - time.monotonic()))
@@ -621,10 +551,10 @@ def test_missing_agent_binary_reports_exit(start_server):
         raise AssertionError("exit 메시지가 오지 않았다")
 
 
-def test_remote_history_failure_is_reported_without_starting_a_new_session(
+def test_removed_modes_never_start_an_ssh_process(
     start_server, project_dir
 ):
-    """인증/네트워크/host-key 실패를 기록 없음으로 오인해 새 세션을 띄우지 않는다."""
+    """목록 조회나 지원 종료된 요청은 원격 호스트에 접근하지 않는다."""
     bin_dir = project_dir / "fake-ssh-bin"
     bin_dir.mkdir(exist_ok=True)
     calls = project_dir / "fake-ssh-calls"
@@ -643,14 +573,14 @@ def test_remote_history_failure_is_reported_without_starting_a_new_session(
     )
     token = h.login()
 
-    with ws_connect(h, "/ws/demo?agent=claude&mode=resume", token=token) as ws:
-        assert "확인하지 못했습니다" in status_message(ws)
-        with pytest.raises(ConnectionClosed) as exc:
-            ws.recv(timeout=RECV_TIMEOUT)
-    assert exc.value.rcvd.code == 4410
-    lines = calls.read_text(encoding="utf-8").splitlines()
-    assert len(lines) == 1  # interactive `ssh -t` session was never spawned
-    assert "StrictHostKeyChecking=yes" in lines[0]
+    with ws_connect(h, "/api/projects/ws", token=token) as state:
+        project_status(state, shell_live=False)
+    for query in ("agent=claude&mode=resume", "agent=codex", "mode=continue", "mode=resume", "mode=new"):
+        with ws_connect(h, "/ws/demo?" + query, token=token) as ws:
+            with pytest.raises(ConnectionClosed) as exc:
+                ws.recv(timeout=RECV_TIMEOUT)
+        assert exc.value.rcvd.code == 4400
+    assert not calls.exists()
 
 
 def test_legacy_shell_query_param(start_server):
@@ -898,21 +828,26 @@ def test_end_session_checks_origin_before_auth_before_whitelist(start_server):
     assert good.post("/api/session/end?project=demo&agent=bogus").status_code == 400
 
 
-def test_agents_have_independent_sessions(start_server):
-    """세션 키는 프로젝트#에이전트. claude와 셸이 서로를 밀어내지 않는다."""
-    h = start_server(env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"})
+def test_removed_agents_and_modes_cannot_take_over_or_end_shell(start_server):
+    """예전 클라이언트의 요청이 같은 프로젝트의 셸에 영향을 주면 안 된다."""
+    h = start_server()
     token = h.login()
-    with ws_connect(h, "/ws/demo?agent=shell", token=token) as shell_ws:
-        status_message(shell_ws)
-        send_line(shell_ws, "echo SHELL-LIVE")
-        recv_until(shell_ws, "SHELL-LIVE")
+    c = h.client(cookies={"wterm_token": token})
+    with ws_connect(h, "/ws/demo", token=token) as shell:
+        status_message(shell)
+        send_line(shell, "export WTERM_STATE=preserved")
+        for query in ("agent=claude", "agent=codex&shell=1", "mode=new", "agent=shell&mode=new"):
+            with ws_connect(h, "/ws/demo?" + query, token=token) as ws:
+                with pytest.raises(ConnectionClosed) as exc:
+                    ws.recv(timeout=RECV_TIMEOUT)
+            assert exc.value.rcvd.code == 4400
+        for agent in ("claude", "codex"):
+            assert c.post(f"/api/session/end?project=demo&agent={agent}").status_code == 400
 
-        # claude는 즉시 죽지만(바이너리 없음) 셸 세션은 영향을 받지 않는다.
-        with ws_connect(h, "/ws/demo?agent=claude", token=token) as claude_ws:
-            for _ in range(10):
-                if isinstance(claude_ws.recv(timeout=RECV_TIMEOUT), str):
-                    break
-
-        send_line(shell_ws, "echo SHELL-STILL-LIVE")
-        recv_until(shell_ws, "SHELL-STILL-LIVE")
-        end_shell(shell_ws)
+        send_line(shell, 'echo "STATE=$WTERM_STATE"')
+        recv_until(shell, "STATE=preserved")
+        assert c.post("/api/session/end?project=demo").json()["ended"] is True
+        with pytest.raises(ConnectionClosed) as exc:
+            while True:
+                shell.recv(timeout=RECV_TIMEOUT)
+        assert exc.value.rcvd.code == 4409

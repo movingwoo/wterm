@@ -58,7 +58,7 @@ fi
 
 # ── 서버 데몬 ────────────────────────────────────────────────────────
 # LaunchDaemon은 로그인 셸을 거치지 않아 PATH가 최소값(/usr/bin:/bin:...)이다.
-# 서버가 claude/codex를 직접 spawn하므로 이들이 있는 경로를 명시해야 한다.
+# 서버가 실행하는 SSH 클라이언트와 셸에서 쓸 명령의 검색 경로를 명시한다.
 DAEMON_PATH="$RUN_HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 cat > "$DAEMON_DIR/$SERVER_LABEL.plist" <<EOF

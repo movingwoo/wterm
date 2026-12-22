@@ -15,7 +15,7 @@ acme.sh (launchd 스케줄)  ──파일 덮어쓰기 + SIGHUP──▶  W-Term
 ```
 
 `SIGHUP`을 받으면 기존 `SSLContext`에 인증서를 다시 물린다. **재시작이 아니라서
-라이브 Claude/Codex/셸 세션이 죽지 않는다.** 기존 연결은 그대로 유지되고 새 연결부터
+라이브 셸 세션이 죽지 않는다.** 기존 연결은 그대로 유지되고 새 연결부터
 새 인증서를 쓴다. 새 인증서 파일이 깨져 있으면 기존 인증서를 유지한 채 로그만 남기고
 서비스는 계속된다.
 
@@ -74,7 +74,7 @@ export CF_Token=<토큰>
 ```
 
 1024 미만 포트는 macOS/Linux 모두 root 권한이 필요하다. 이 서버는 절대 root로 띄우면
-안 되므로(Claude/Codex/셸이 전부 root가 된다) `port`를 `8443` 등으로 두고
+안 되므로(셸이 전부 root가 된다) `port`를 `8443` 등으로 두고
 `https://도메인:8443`으로 접속한다. 리눅스라면
 `sysctl net.ipv4.ip_unprivileged_port_start=443`이나 `setcap CAP_NET_BIND_SERVICE`로
 root 없이 443을 열 수 있다 — macOS에는 없는 선택지다.

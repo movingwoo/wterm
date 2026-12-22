@@ -25,7 +25,6 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   const notifyBtnEl = document.getElementById("notify-btn");
   const themePickerEl = document.getElementById("theme-picker");
 
-  const AGENT_LABEL = { claude: "Claude", codex: "Codex", shell: "셸", sftp: "SFTP" };
   const BASE_TITLE = document.title;
   // 터치 중심 장치에서는 폭이 넓은 태블릿도 사이드바를 서랍으로 쓴다. 데스크톱은
   // 창을 640px 아래로 줄였을 때 같은 상태가 되어 브라우저에서 검증할 수 있다.
@@ -51,7 +50,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   //
   // 상한이 둘인 것은 취향이 아니라 열 수 때문이다. 14px 고정폭에서 한 열이 약
   // 8.4px이라, 14인치 화면(1512px)에서 사이드바를 편 채로 2분할하면 창당 75열이고
-  // 3분할이면 50열이다. Claude Code TUI는 박스 드로잉이라 그쯤에서 접히기 시작한다 —
+  // 3분할이면 50열이다. 터미널 프로그램의 UI는 박스 드로잉이라 그쯤에서 접히기 시작한다 —
   // 에디터와 달리 터미널은 좁아지면 읽기 불편한 정도가 아니라 깨진다.
   const MAX_PANES = 2;
   const panes = [];
@@ -68,7 +67,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   function labelTab(tab) {
     const row = saved(tab.name);
     tab.nameEl.textContent = row?.name || tab.name;
-    tab.agentEl.textContent = row ? methodLabel[row.method] : AGENT_LABEL[tab.agent];
+    const remoteShell = tab.agent === "shell" && lastProjects.find(p => p.name === tab.name)?.ssh;
+    tab.agentEl.textContent = methodLabel[row?.method || (remoteShell ? "ssh" : tab.agent)];
     tab.closeEl.setAttribute("aria-label", label(tab) + " 탭 닫기");
     if (tab.statusCls === "connected") {
       setTabStatus(tab, "connected", label(tab) + " 연결됨");
@@ -277,7 +277,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   // ── 대기 알림 ──────────────────────────────────────────────────────
   //
-  // "노트북 덮고 나갔다 돌아온다"가 이 도구의 용도인데, Claude가 질문을 띄우고
+  // "노트북 덮고 나갔다 돌아온다"가 이 도구의 용도인데, 프로그램이 질문을 띄우고
   // 멈춘 것을 알 방법이 없어 결국 주기적으로 들여다보게 된다. TUI가 사람을 부를 때
   // 내는 BEL을 잡아 탭과 문서 제목을 바꾸고, 권한이 있으면 알림까지 띄운다.
   //
@@ -286,13 +286,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // 내보내는 창 제목 시퀀스(OSC ... BEL)의 끝에도 BEL이 있어서, 직접 스캔하면
   // 프롬프트가 뜰 때마다 오탐이 된다.
   //
-  // 받는 경로는 둘이다. CLI마다 사람을 부르는 방식이 다르기 때문이다:
-  //   - BEL(`\a`) → term.onBell. Claude Code의 terminal_bell 채널.
-  //   - OSC 9 → 아래 registerOscHandler(9). Codex의 tui.notifications와
-  //     Claude Code의 iterm2 채널이 쓰는 형식이다. 끝이 BEL이라 겉보기에는
-  //     비슷하지만 파서는 이것을 OSC 문자열로 먹으므로 onBell이 뜨지 않는다 —
-  //     바로 위에서 "직접 스캔하면 오탐"이라고 한 그 시퀀스다.
-  // 채널을 켜는 것은 server/session.py의 _agent_cmd가 세션마다 해 준다.
+  // 받는 경로는 둘이다. CLI마다 사람을 부르는 방식이 다르기 때문이다.
+  // term.onBell은 단독 BEL을 감지한다. OSC 9의 끝에도 BEL이 있지만 xterm은
+  // 시퀀스 전체를 OSC 문자열로 소비하므로 registerOscHandler(9)로 따로 받는다.
   //
   // 한계: 탭이 열려 있어야만 동작한다. 진짜 푸시는 서비스 워커와 푸시 서버가
   // 필요하고, 그건 이 서버의 무상태 설계와 맞지 않는다.
@@ -1007,7 +1003,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // ── 주소창 해시 ────────────────────────────────────────────────────
   //
   // 새로고침하면 빈 화면이 되어 사이드바에서 다시 눌러야 했다. 활성 탭을
-  // `#<프로젝트>/<에이전트>`로 적어 두고 로드할 때 복원한다 — 링크 공유는 덤이다.
+  // `#<프로젝트>/<탭 종류>`로 적어 두고 로드할 때 복원한다 — 링크 공유는 덤이다.
   //
   // 적는 것은 활성 탭 하나뿐이다. 열린 탭 전부를 담으면 공유할 수 없는 주소가 되고,
   // 나머지 세션은 어차피 서버에 살아 있어 사이드바 배지로 보이고 한 번에 다시 연다.
@@ -1031,26 +1027,20 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     const raw = location.hash.slice(1);
     const cut = raw.lastIndexOf("/");
     if (cut < 0) return;
-    // 프로젝트 이름에는 /가 들어갈 수 있지만 에이전트 이름에는 없다.
+    // 프로젝트 이름에는 /가 들어갈 수 있지만 탭 종류에는 없다.
     let name;
     try {
       name = decodeURIComponent(raw.slice(0, cut));
     } catch {
       return; // 손으로 고친 주소
     }
-    const agent = raw.slice(cut + 1);
+    // 살아 있는 셸에만 다시 붙는다. 다른 종류의 주소에서 셸이 뜨면 안 된다.
+    if (raw.slice(cut + 1) !== "shell") return;
     const row = saved(name);
-    if (row) {
-      if (row.live && agent !== "sftp" && agent === agentFor(row)) openTab(name, agent, "attach");
-      return;
-    }
-    const project = lastProjects.find((p) => p.name === name);
-    if (!project || !(agent in AGENT_LABEL)) return;
-    // 살아 있는 세션에만 다시 붙는다. 죽은 세션에 attach하면 새 세션이 뜨는데,
-    // 주소를 여는 것만으로 claude 프로세스가 새로 뜨는 것은 복원이 아니다.
-    const live = { claude: project.live, codex: project.codex_live, shell: project.shell_live };
-    if (!live[agent]) return;
-    openTab(name, agent, "attach");
+    const live = row
+      ? row.live && agentFor(row) === "shell"
+      : lastProjects.find(p => p.name === name)?.shell_live;
+    if (live) openTab(name, "shell");
   }
 
   // 브라우저 찾기 대신 포커스된 창의 xterm 버퍼를 찾는다. xterm은 자기 textarea의
@@ -1077,8 +1067,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   }, true);
 
   // 탭 전환 단축키. xterm은 textarea에서 keydown을 받아 그 자리에서 입력을 보내므로
-  // 캡처 단계에서 가로채야 터미널로 흘러 들어가지 않는다. Ctrl+Alt 조합은 Claude
-  // TUI와 셸이 쓰는 키(Esc, Ctrl-C, 방향키, Alt+방향키)와 겹치지 않는 자리다.
+  // 캡처 단계에서 가로채야 터미널로 흘러 들어가지 않는다. Ctrl+Alt 조합은 터미널
+  // 프로그램과 셸이 쓰는 키(Esc, Ctrl-C, 방향키, Alt+방향키)와 겹치지 않는 자리다.
   document.addEventListener("keydown", (e) => {
     if (document.querySelector("dialog[open]")) return;
     if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey) return;
@@ -1098,9 +1088,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   // ── 연결 ───────────────────────────────────────────────────────────
 
-  function connect(tab, mode) {
-    tab.intentionalClose = true;
-    if (tab.ws) tab.ws.close();
+  function connect(tab) {
     clearTimeout(tab.reconnectTimer);
 
     tab.ime?.clear();
@@ -1109,9 +1097,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     setTabStatus(tab, "connecting", "연결 중…");
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const url =
-      `${proto}://${location.host}/ws/${encodeURIComponent(tab.name)}` +
-      `?mode=${mode}&agent=${encodeURIComponent(tab.agent)}`;
+    const url = `${proto}://${location.host}/ws/${encodeURIComponent(tab.name)}?agent=shell`;
     const sock = new WebSocket(url);
     sock.binaryType = "arraybuffer";
     tab.ws = sock;
@@ -1157,29 +1143,27 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       // 경로를 타고 "재연결 실패"로 끝나며, 원인은 서버 로그에 남는다.
       if (
         tab.intentionalClose || ev.code === 4000 || ev.code === 4401 ||
-        ev.code === 4404 || ev.code === 4400 || ev.code === 4408 || ev.code === 4409 ||
-        ev.code === 4410
+        ev.code === 4404 || ev.code === 4400 || ev.code === 4408 || ev.code === 4409
       ) {
-        tab.failed ||= [4404, 4400, 4410].includes(ev.code);
+        tab.failed ||= [4404, 4400].includes(ev.code);
         setTabStatus(tab, "disconnected", tab.failed ? label(tab) + " 접속 실패" : "연결 종료");
         renderProjects();
         if (ev.code === 4000)
           tab.term.write(`\r\n${noticeSgr("alert")}[W-Term] 다른 클라이언트가 연결하여 종료되었습니다.\x1b[0m\r\n`);
         if (ev.code === 4401) showLogin("인증이 만료되었습니다. 다시 로그인하세요.");
         // 4408(유휴 종료)·4409(사용자 종료)에서 재연결하면 방금 정리한 세션이
-        // 곧바로 다시 뜬다. 4410은 원격 기록 확인 자체를 다시 해 달라는 뜻이라
-        // 자동 재연결 루프 대신 사용자가 연결 상태를 고친 뒤 버튼으로 재시도한다.
+        // 곧바로 다시 뜬다.
         // 사유는 서버가 닫기 직전 보낸 status 메시지에 이미 찍혀 있다.
         if (ev.code === 4404 || ev.code === 4400)
           tab.term.write(`\r\n${noticeSgr("alert")}[W-Term] 연결이 거절되었습니다: ${ev.reason || ev.code}\x1b[0m\r\n`);
         return;
       }
-      // 비정상 단절: 자동 재연결 (라이브 세션이면 재접속, 아니면 claude -c로 최근 세션 이어하기)
+      // 비정상 단절이면 같은 셸에 재접속한다. 유예 시간이 지났으면 새로 연다.
       if (tab.reconnectAttempts < 20) {
         tab.reconnectAttempts += 1;
         const delay = Math.min(1000 * tab.reconnectAttempts, 5000);
         setTabStatus(tab, "connecting", `재연결 시도 중… (${tab.reconnectAttempts})`);
-        tab.reconnectTimer = setTimeout(() => connect(tab, saved(tab.name) ? "attach" : "continue"), delay);
+        tab.reconnectTimer = setTimeout(() => connect(tab), delay);
       } else {
         tab.failed = true;
         setTabStatus(tab, "disconnected", "재연결 실패");
@@ -1188,13 +1172,13 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     };
   }
 
-  /** 해당 세션의 탭을 앞으로 가져온다. mode가 있으면 (재)연결까지 한다. */
-  function openTab(name, agent, mode) {
+  /** 해당 세션의 탭을 앞으로 가져온다. 연결된 탭에는 새 소켓을 만들지 않는다. */
+  function openTab(name, agent) {
     // 이미 열려 있으면 그 탭이 있는 창으로 간다 — 창을 옮겨 오지는 않는다.
     // 새로 여는 것은 포커스된 창이다.
     const tab = findTab(name, agent) || createTab(name, agent, focusedPane);
     activateTab(tab);
-    if (mode && tab.term) connect(tab, mode);
+    if (tab.term && !tab.ws && tab.statusCls !== "connecting") connect(tab);
     return tab;
   }
 
@@ -1229,7 +1213,6 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     getCatalog: () => catalog,
     getActiveTab: activeTab,
     findTab,
-    activateTab,
     openTab,
     closeTab,
     showLogin,

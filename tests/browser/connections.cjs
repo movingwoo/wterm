@@ -12,10 +12,12 @@ const action = (page, name) => dialog(page).getByRole("button", {name, exact: tr
 const open = (page, label) => row(page, label).locator(".connection-open").click();
 const more = (page, label) => row(page, label).locator(".connection-more").click();
 
+const acceptDialog = message => message.accept();
+
 async function login(page) {
   page.setDefaultTimeout(7000);
   page.on("pageerror", error => { errors.push(error.message); console.log(error.stack); });
-  page.on("dialog", message => message.accept());
+  page.on("dialog", acceptDialog);
   await page.addInitScript(() => {
     window.sockets = [];
     window.WebSocket = class extends WebSocket {
@@ -44,6 +46,9 @@ async function pick(page, method) {
     await login(pc);
     await login(mobile);
     await pc.locator("#add-connection").click();
+    assert.deepEqual(await field(pc, "method").evaluateAll(inputs => inputs.map(i => i.value)),
+      ["ssh", "sftp", "shell"]);
+    assert.equal(await field(pc, "start").count(), 0);
     assert.equal(await field(pc, "auth").inputValue(), "auto");
     assert.equal(await field(pc, "identity").isVisible(), false);
     await field(pc, "auth").selectOption("key");
@@ -142,26 +147,69 @@ async function pick(page, method) {
     await pc.locator("#manage-servers").click();
     await action(pc, "삭제");
     await dialog(pc).waitFor({state: "hidden"});
+    const legacy = pc.locator(".project").filter({hasText: "local"});
+    await legacy.getByRole("button", {name: "로컬 셸 열기"}).click();
+    const screen = pc.locator(".term-host.active .xterm-rows");
+    await screen.filter({hasText: /[$%#] /}).waitFor();
+    await pc.keyboard.insertText("printf 'LEGACY-%s' OK");
+    await pc.keyboard.press("Enter");
+    await screen.filter({hasText: "LEGACY-OK"}).waitFor();
+    await legacy.getByRole("button", {name: "로컬 셸 보기"}).click();
+    assert.equal(await pc.locator(".tab").count(), 1);
+    for (const theme of ["system", "light", "dark"]) {
+      await pc.locator('button[data-theme="' + theme + '"]').click();
+      assert.ok(await pc.locator("#sidebar").evaluate(side => side.scrollWidth <= side.clientWidth));
+      await screenshot(pc, "legacy-" + theme);
+    }
+    await pc.locator(".tab-close").click();
+    await legacy.getByRole("button", {name: "로컬 셸 재접속"}).click();
+    await screen.filter({hasText: "LEGACY-OK"}).waitFor();
+    pc.off("dialog", acceptDialog);
+    pc.once("dialog", message => message.dismiss());
+    await legacy.getByRole("button", {name: "종료"}).click();
+    pc.on("dialog", acceptDialog);
+    await legacy.getByRole("button", {name: "로컬 셸 보기"}).click();
+    await pc.keyboard.insertText("printf 'STILL-%s' ALIVE");
+    await pc.keyboard.press("Enter");
+    await screen.filter({hasText: "STILL-ALIVE"}).waitFor();
+    await legacy.getByRole("button", {name: "종료"}).click();
+    await legacy.getByRole("button", {name: "로컬 셸 열기"}).waitFor();
+    await pc.locator(".tab-close").click();
+    console.log("legacy shell view, detach, replay, cancelled and confirmed end OK");
     await mobile.locator("#sidebar-toggle").click();
     await mobile.locator("#add-connection").click();
     await pick(mobile, "shell");
     assert.equal(await field(mobile, "server").isVisible(), false);
-    assert.equal(await field(mobile, "start").isVisible(), false);
-    await pick(mobile, "codex");
-    assert.equal(await field(mobile, "server").inputValue(), "");
-    await field(mobile, "server").selectOption("new");
-    assert.equal(await field(mobile, "host").isVisible(), true);
-    await field(mobile, "server").selectOption("");
-    await field(mobile, "start").selectOption("attach");
-    await field(mobile, "label").fill("로컬 Codex");
+    assert.equal(await field(mobile, "host").isVisible(), false);
+    assert.equal(await field(mobile, "path").isVisible(), true);
+    await field(mobile, "label").fill("로컬 작업");
+    await field(mobile, "path").fill(TEST_DIR);
+    await screenshot(mobile, "local-editor");
     await save(mobile);
-    await open(pc, "로컬 Codex");
-    await pc.locator(".xterm-rows").filter({hasText: "READY-CLI"}).waitFor();
-    await pc.evaluate(() => window.sockets.find(s => s.url.includes("agent=codex")).close(3999));
-    await pc.waitForFunction(() => window.sockets.filter(s => s.url.includes("agent=codex")).length === 2);
-    await pc.locator(".xterm-rows").filter({hasText: "재접속했습니다"}).waitFor();
+    await open(pc, "로컬 작업");
+    await screen.filter({hasText: /[$%#] /}).waitFor();
+    await pc.keyboard.insertText("export WT_VALUE=shell; printf 'READY-%s' LOCAL");
+    await pc.keyboard.press("Enter");
+    await screen.filter({hasText: "READY-LOCAL"}).waitFor();
+    const id = new URL(pc.url()).hash.slice(1).split("/")[0];
+    assert.match(id, /^[a-f0-9]{32}$/);
+    const url = "/ws/" + id;
+    await open(pc, "로컬 작업");
+    assert.equal(await pc.evaluate(url => window.sockets.filter(s => s.url.includes(url)).length, url), 1);
+    await pc.evaluate(url => window.sockets.find(s => s.url.includes(url)).close(3999), url);
+    await pc.waitForFunction(url => window.sockets.filter(s => s.url.includes(url)).length === 2, url);
+    await screen.filter({hasText: "재접속했습니다"}).waitFor();
     await pc.reload();
-    await pc.locator(".xterm-rows").filter({hasText: "READY-CLI"}).waitFor();
+    await screen.filter({hasText: "READY-LOCAL"}).waitFor();
+    await pc.keyboard.insertText('echo "RESTORED-$WT_VALUE"');
+    await pc.keyboard.press("Enter");
+    await screen.filter({hasText: "RESTORED-shell"}).waitFor();
+    // 실행 중인 셸의 ID라도 예전 대화 링크로는 연결을 가져오지 않는다.
+    await mobile.goto(TEST_BASE + "/#" + id + "/codex");
+    await mobile.reload();
+    await row(mobile, "로컬 작업").locator(".connection-dot.live").waitFor({state: "attached"});
+    assert.equal(await mobile.locator(".tab").count(), 0);
+    assert.equal(await mobile.evaluate(() => window.sockets.filter(s => s.url.includes("/ws/")).length), 0);
     await pc.locator("#add-connection").click();
     await pick(pc, "sftp");
     await field(pc, "host").fill("wt-password");
@@ -206,7 +254,7 @@ async function pick(page, method) {
     await pc.keyboard.press("Enter");
     console.log("SFTP trust cancel, approve and retry, auto auth and SSH password fallback OK");
     assert.deepEqual(errors, []);
-    console.log("sync warning/recovery, close, delete, local Codex restore, auth error OK");
+    console.log("sync warning/recovery, close, delete, local shell restore, auth error OK");
   } catch (error) {
     await screenshot(pc, "error");
     await screenshot(mobile, "error-mobile");

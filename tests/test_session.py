@@ -3,20 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import sys
-from pathlib import Path
 
 from server import session as session_mod
 from server.session import (
     OUTPUT_HIGH_WATERMARK,
     OUTPUT_LOW_WATERMARK,
     READ_CHUNK,
-    HistoryState,
     WRITE_BUFFER_LIMIT,
     Session,
     SessionManager,
-    remote_has_history,
 )
 
 
@@ -41,7 +36,7 @@ class BlockingWebSocket:
 
 
 def _session() -> Session:
-    session = Session("demo#shell", "/tmp", 60, agent="shell")
+    session = Session("demo#shell", "/tmp", 60)
     session.alive = True
     session.master_fd = 123
     return session
@@ -187,105 +182,6 @@ def test_replay_live_status_and_final_output_exit_close_are_serialized(monkeypat
     asyncio.run(scenario())
 
 
-def _fake_ssh(tmp_path: Path, body: str) -> Path:
-    path = tmp_path / "ssh"
-    path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
-    path.chmod(0o755)
-    return path
-
-
-def test_remote_history_distinguishes_present_absent_and_failures(tmp_path, monkeypatch):
-    async def run_with(body: str) -> HistoryState:
-        _fake_ssh(tmp_path, body)
-        return await remote_has_history("example", "/work/demo")
-
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    assert asyncio.run(run_with("exit 0")) is HistoryState.PRESENT
-    assert asyncio.run(run_with("exit 1")) is HistoryState.ABSENT
-    assert asyncio.run(run_with("exit 2")) is HistoryState.ERROR
-    assert asyncio.run(run_with("exit 255")) is HistoryState.ERROR
-
-
-def test_remote_history_reports_missing_ssh_binary_as_error(monkeypatch):
-    async def missing(*args, **kwargs):
-        raise FileNotFoundError("ssh")
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", missing)
-    assert asyncio.run(remote_has_history("host", "/work/demo")) is HistoryState.ERROR
-
-
-def test_remote_history_uses_noninteractive_host_key_policy(tmp_path, monkeypatch):
-    argv_file = tmp_path / "argv"
-    _fake_ssh(tmp_path, f'printf "%s\\n" "$@" > {argv_file}; exit 255')
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-
-    assert asyncio.run(remote_has_history("new-host", "/work/demo")) is HistoryState.ERROR
-    argv = argv_file.read_text(encoding="utf-8").splitlines()
-    assert "BatchMode=yes" in argv
-    assert "StrictHostKeyChecking=yes" in argv
-    assert "ConnectTimeout=5" in argv
-
-
-def test_remote_history_timeout_reaps_the_subprocess(tmp_path, monkeypatch):
-    marker = tmp_path / "terminated"
-    ready = tmp_path / "ready"
-    script = tmp_path / "ssh"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import pathlib, signal, time\n"
-        f"marker = pathlib.Path({str(marker)!r})\n"
-        "def stop(*_):\n"
-        "    marker.write_text('terminated')\n"
-        "    raise SystemExit(0)\n"
-        "signal.signal(signal.SIGTERM, stop)\n"
-        f"pathlib.Path({str(ready)!r}).write_text('ready')\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-    monkeypatch.setattr(session_mod, "REMOTE_HISTORY_TIMEOUT", 1.0)
-
-    assert asyncio.run(remote_has_history("slow", "/work/demo")) is HistoryState.ERROR
-    assert marker.read_text(encoding="utf-8") == "terminated"
-
-
-def test_remote_history_cancellation_reaps_the_subprocess(tmp_path, monkeypatch):
-    marker = tmp_path / "cancelled"
-    ready = tmp_path / "ready"
-    script = tmp_path / "ssh"
-    script.write_text(
-        f"#!{sys.executable}\n"
-        "import pathlib, signal, time\n"
-        f"marker = pathlib.Path({str(marker)!r})\n"
-        "def stop(*_):\n"
-        "    marker.write_text('cancelled')\n"
-        "    raise SystemExit(0)\n"
-        "signal.signal(signal.SIGTERM, stop)\n"
-        f"pathlib.Path({str(ready)!r}).write_text('ready')\n"
-        "time.sleep(30)\n",
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
-
-    async def scenario():
-        task = asyncio.create_task(remote_has_history("slow", "/work/demo"))
-        for _ in range(100):
-            if ready.exists():
-                break
-            await asyncio.sleep(0.02)
-        assert ready.exists()
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-    asyncio.run(scenario())
-    assert marker.read_text(encoding="utf-8") == "cancelled"
-
-
 def test_session_transition_lock_is_per_key_not_global():
     async def scenario():
         manager = SessionManager(60)
@@ -293,8 +189,8 @@ def test_session_transition_lock_is_per_key_not_global():
         release_slow = asyncio.Event()
         other_finished = asyncio.Event()
 
-        async def slow_history_transition():
-            async with manager.transition("slow#claude"):
+        async def slow_transition():
+            async with manager.transition("slow#shell"):
                 slow_entered.set()
                 await release_slow.wait()
 
@@ -303,7 +199,7 @@ def test_session_transition_lock_is_per_key_not_global():
             async with manager.transition("other#shell"):
                 other_finished.set()
 
-        slow = asyncio.create_task(slow_history_transition())
+        slow = asyncio.create_task(slow_transition())
         other = asyncio.create_task(other_project_transition())
         await asyncio.wait_for(other_finished.wait(), 1)
         assert not slow.done()

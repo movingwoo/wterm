@@ -122,20 +122,35 @@ async function replay(area, { values, variant, keys }) {
       return window.emitted;
     });
     console.log("textarea", "한글", "standalone xterm.js", JSON.stringify(bare));
-    const targets = [["local", "shell"], ["demo", "shell"], ["local", "claude"], ["local", "codex"]];
-    for (const [project, agent] of targets) {
-      const card = page.locator(".project").filter({hasText: project});
-      const row = card.locator(".agent-row").filter({has: page.locator(".agent-label." + agent)});
-      await row.getByRole("button", {name: agent === "shell" ? "셸" : "새 세션", exact: true}).click();
+    // 기존 프로젝트와 저장한 연결에서 실제 로컬 셸과 루프백 SSH를 각각 검사한다.
+    for (const project of ["local", "demo", "saved-local", "saved-ssh"]) {
+      if (project.startsWith("saved-")) {
+        const row = {name: project, method: "shell", path: process.env.TEST_DIR};
+        if (project === "saved-ssh") {
+          row.method = "ssh";
+          row.server = {name: "테스트 서버", host: "wt-probe"};
+        }
+        const result = await page.request.post(TEST_BASE + "/api/connections", {
+          headers: {Origin: TEST_BASE}, data: row,
+        });
+        assert.equal(result.status(), 200);
+        await page.locator(".connection-open").filter({hasText: project}).click();
+      } else {
+        const card = page.locator(".project").filter({hasText: project});
+        await card.getByRole("button", {name: project === "local" ? "로컬 셸 열기" : "SSH 열기"}).click();
+        await card.locator(".badge").waitFor();
+      }
       const term = page.locator(".term-host.active");
       const screen = term.locator(".xterm-rows");
       const area = term.locator("textarea");
-      if (agent === "shell") {
-        await screen.filter({hasText: /[$%#] /}).waitFor();
-        await area.focus();
-        await page.keyboard.insertText(`stty -echo; printf 'READY-%s\\n' CLI; while IFS= read -r line; do printf 'PTY<%s>\\n' "$line"; done`);
-        await page.keyboard.press("Enter");
-      }
+      await screen.filter({hasText: /[$%#] /}).waitFor();
+      await area.focus();
+      const setup = `stty -echo; printf 'READY-%s\\n' CLI; while IFS= read -r line; do printf 'PTY<%s>\\n' "$line"; done`;
+      await page.evaluate(() => { window.sample = ""; });
+      await page.keyboard.insertText(setup);
+      await page.waitForFunction(command => window.sample === command, setup);
+      await page.keyboard.press("Enter");
+      assert.equal(await page.evaluate(() => window.sample), setup + "\r");
       await screen.filter({hasText: "READY-CLI"}).waitFor();
       const variants = BROWSER === "webkit" ? ["keypad", "after", "replace", "delete", "native"] : ["native"];
       let lines = 0;
@@ -144,7 +159,7 @@ async function replay(area, { values, variant, keys }) {
           await page.evaluate(() => { window.sample = ""; });
           await area.evaluate(replay, { values: variant === "native" ? [expected] : values, variant, keys });
           const sent = await page.evaluate(() => window.sample);
-          assert.equal(sent, expected + "\r", project + "/" + agent + " " + variant + " " + JSON.stringify(sent));
+          assert.equal(sent, expected + "\r", project + " " + variant + " " + JSON.stringify(sent));
           lines++;
           await page.waitForFunction(n => {
             const rows = document.querySelector(".term-host.active .xterm-rows");
@@ -166,7 +181,7 @@ async function replay(area, { values, variant, keys }) {
       await page.locator(".search-bar input").waitFor();
       await page.keyboard.press("Escape");
       await page.locator(".search-bar input").waitFor({state: "hidden"});
-      console.log(project, agent, lines, "input + Enter, PTY OK");
+      console.log(project, lines, "input + Enter, PTY OK");
     }
     assert.deepEqual(errors, []);
   } finally {

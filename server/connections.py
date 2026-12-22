@@ -22,13 +22,13 @@ CREATE TABLE {table} (
 );
 """
 CONNECTION_SCHEMA = """
-CREATE TABLE IF NOT EXISTS connections (
+CREATE TABLE connections (
     id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, method TEXT NOT NULL,
     server_id TEXT REFERENCES servers(id) ON DELETE RESTRICT,
-    path TEXT NOT NULL, start TEXT NOT NULL
+    path TEXT NOT NULL
 );
 """
-METHODS = ("ssh", "sftp", "claude", "codex", "shell")
+METHODS = ("ssh", "sftp", "shell")
 
 
 class CatalogError(Exception):
@@ -38,34 +38,46 @@ class CatalogError(Exception):
 
 
 def _prepare_schema(db):
-    # SQLite의 CHECK 제약은 테이블을 재생성해야 바뀐다. 키 파일을 지정하지 않은
-    # 구버전 기본값만 한 번 옮기고, 이후에 선택한 키 전용 설정은 재시작해도 보존한다.
-    db.execute("PRAGMA foreign_keys=OFF")
-    try:
-        with db:
-            db.execute("BEGIN IMMEDIATE")
-            version = db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
-                raise CatalogError("이 버전에서 지원하지 않는 연결 DB입니다.")
-            if version == 1:
-                return
-            exists = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='servers'").fetchone()
-            db.execute(SERVER_SCHEMA.format(table="servers_new" if exists else "servers"))
-            if exists:
-                db.execute("""
-                    INSERT INTO servers_new (id, name, host, port, user, auth, identity)
-                    SELECT id, name, host, port, user,
-                        CASE WHEN auth='key' AND identity='' THEN 'auto' ELSE auth END, identity
-                    FROM servers
-                """)
-                db.execute("DROP TABLE servers")
-                db.execute("ALTER TABLE servers_new RENAME TO servers")
-            db.execute(CONNECTION_SCHEMA)
-            if db.execute("PRAGMA foreign_key_check").fetchone():
-                raise CatalogError("저장한 연결의 서버 참조가 잘못됐습니다.")
-            db.execute("PRAGMA user_version=1")
-    finally:
-        db.execute("PRAGMA foreign_keys=ON")
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version > 2:
+        raise CatalogError("이 버전에서 지원하지 않는 연결 DB입니다.")
+    if version == 2:
+        return
+
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if version == 0:
+        # SQLite의 CHECK 제약은 테이블을 재생성해야 바뀐다. 키 파일을 지정하지 않은
+        # 구버전 기본값만 한 번 옮기고, 이후에 선택한 키 전용 설정은 재시작해도 보존한다.
+        if "servers" in tables:
+            db.execute(SERVER_SCHEMA.format(table="servers_new"))
+            db.execute("""
+                INSERT INTO servers_new (id, name, host, port, user, auth, identity)
+                SELECT id, name, host, port, user,
+                    CASE WHEN auth='key' AND identity='' THEN 'auto' ELSE auth END, identity
+                FROM servers
+            """)
+            db.execute("DROP TABLE servers")
+            db.execute("ALTER TABLE servers_new RENAME TO servers")
+        else:
+            db.execute(SERVER_SCHEMA.format(table="servers"))
+
+    # 예전 연결은 ID·대상·폴더를 유지한다. 서버가 지정된 연결을 로컬에서
+    # 열지 않도록 서버 참조 유무로 구분하고 대화 시작 옵션만 버린다.
+    if "connections" in tables:
+        db.execute("ALTER TABLE connections RENAME TO connections_old")
+    db.execute(CONNECTION_SCHEMA)
+    if "connections" in tables:
+        db.execute("""
+            INSERT INTO connections (id, name, method, server_id, path)
+            SELECT id, name,
+                CASE WHEN method IN ('claude', 'codex')
+                     THEN CASE WHEN server_id IS NULL THEN 'shell' ELSE 'ssh' END
+                     ELSE method END,
+                server_id, path
+            FROM connections_old
+        """)
+        db.execute("DROP TABLE connections_old")
+    db.execute("PRAGMA user_version=2")
 
 
 def _text(value, size=80, *, required=False):
@@ -111,27 +123,23 @@ def _valid_id(value):
 
 
 def _connection(data, *, check_files=True):
-    if data.keys() - {"name", "method", "path", "start", "server_id"}:
+    if data.keys() - {"name", "method", "path", "server_id"}:
         raise CatalogError("연결 설정을 확인하세요.")
     name = _text(data.get("name"), required=True)
     method = data.get("method")
     server_id = data.get("server_id")
-    start = data.get("start", "continue" if method in ("claude", "codex") else "attach")
     path = _text(data.get("path", ""), 2048)
     if method not in METHODS or (server_id is not None and not _valid_id(server_id)):
         raise CatalogError("접속 방식을 확인하세요.")
     if (method in ("ssh", "sftp") and not server_id) or (method == "shell" and server_id is not None):
         raise CatalogError("접속 방식에 맞는 서버를 선택하세요.")
-    modes = ("continue", "resume", "attach") if method in ("claude", "codex") else ("attach",)
-    if start not in modes:
-        raise CatalogError("시작 동작을 확인하세요.")
     if path in ("~", "~/"):
         path = ""
     if path and (not path.startswith(("/", "~/")) or path.startswith("~//")):
         raise CatalogError("시작 폴더는 / 또는 ~/ 로 시작해야 합니다.")
     if check_files and not server_id and path and not Path(path).expanduser().is_dir():
         raise CatalogError("로컬 시작 폴더를 확인하세요.")
-    return dict(name=name, method=method, server_id=server_id, path=path, start=start)
+    return dict(name=name, method=method, server_id=server_id, path=path)
 
 
 def agent_for(row):
@@ -161,7 +169,11 @@ class Catalog:
             os.fchmod(fd, 0o600)
         finally:
             os.close(fd)
-        with closing(self._db()) as db:
+        # 이 연결에서만 테이블 재생성을 허용한다. 참조와 설정값 검증까지 성공해야
+        # 스키마 변경을 커밋한다. 이후 저장 요청은 외래 키를 켠 별도 연결을 쓴다.
+        with closing(self._db()) as db, db:
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("BEGIN IMMEDIATE")
             _prepare_schema(db)
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise CatalogError("저장한 연결의 서버 참조가 잘못됐습니다.")
@@ -254,16 +266,6 @@ class Catalog:
                 server = self._store(db, "servers", None, _server(data.pop("server")))
                 data["server_id"] = server["id"]
             values = _server(data) if table == "servers" else _connection(data)
-            if table == "connections" and values["server_id"] and values["start"] != "attach":
-                target = db.execute("SELECT auth FROM servers WHERE id=?", (values["server_id"],)).fetchone()
-                if target and target["auth"] == "password":
-                    raise CatalogError("비밀번호 인증에서는 AI 시작 동작을 새 세션으로 선택하세요.")
-            if table == "servers" and key and values["auth"] == "password":
-                resume = db.execute(
-                    "SELECT 1 FROM connections WHERE server_id=? AND start != 'attach'", (key,)
-                ).fetchone()
-                if resume:
-                    raise CatalogError("먼저 이 서버를 쓰는 AI 연결의 시작 동작을 새 세션으로 변경하세요.", 409)
             return self._store(db, table, key, values), server
 
     async def change(self, table, key, data):

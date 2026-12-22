@@ -7,10 +7,6 @@
     {
       "name": "example-project",
       "path": "/home/user/example-project",
-      "args": {
-        "claude": ["--model", "your-claude-model"],
-        "codex": ["--model", "your-codex-model"]
-      },
       "env": {
         "WTERM_PROJECT_KIND": "example"
       }

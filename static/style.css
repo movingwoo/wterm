@@ -353,8 +353,6 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 .connection-open small { grid-column: 2 / 4; font-size: 12px; color: var(--text-dim); }
 .connection-type { font-size: 11px; font-weight: 650; color: var(--info); }
 .connection-type.sftp { color: var(--ok); }
-.connection-type.claude { color: var(--accent-alt); }
-.connection-type.codex { color: var(--warn); }
 .connection-more {
   height: 32px;
   font: inherit;
@@ -400,51 +398,9 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
   vertical-align: 1px;
 }
 
-.project .badge.shell {
-  color: var(--info);
-  border-color: var(--info);
-}
-
-.project .badge.codex {
-  color: var(--warn);
-  border-color: var(--warn);
-}
-
-/* 맞춰야 하는 것은 **줄의 오른쪽 끝**이다. 줄마다 자기 그리드를 갖고 저마다
-   카드 폭을 꽉 채우므로, 어느 줄이 라이브든 버튼의 오른쪽 끝은 늘 같은 자리다.
-
-   한 벌의 열을 세 줄이 나눠 쓰게 해 봤다가 되돌린 것이다. 그러면 열 경계까지
-   맞지만, 마지막 칸("종료")은 라이브인 줄에만 버튼이 생기는 자리라 라이브인 줄이
-   하나라도 있으면 **모든** 줄이 그 폭을 내준다 — Claude만 살아 있을 때 셸 줄까지
-   덩달아 좁아지고, "이어하기"가 두 줄로 접혔다. 열 경계보다 오른쪽 끝이 맞는
-   쪽이 눈에 띄고, 이쪽은 줄바꿈도 나지 않는다.
-
-   `has-end`는 종료 버튼이 있는 줄에만 붙는다(modules/project-sidebar.js). 네 번째 칸을 늘 선언해
-   두면 버튼이 없는 줄에서도 그 앞의 간격 5px이 남아 오른쪽 끝이 그만큼 어긋난다.
-   `:has()` 대신 클래스를 쓰는 이유는 지원 여부에 기대지 않기 위해서다. */
 .project .actions { display: flex; flex-direction: column; gap: 6px; }
-
-.project .agent-row {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr);
-  gap: 5px;
-}
-
-/* minmax(0, …)은 버튼이 최소 콘텐츠 폭 아래로도 줄어들 수 있게 한다. 기본값인
-   1fr(= minmax(auto, 1fr))이면 줄이 카드를 넘쳐 종료 버튼이 밖으로 삐져나온다. */
-.project .agent-row.has-end {
-  grid-template-columns: 48px minmax(0, 1fr) minmax(0, 1fr) auto;
-}
-
-.project .agent-label {
-  align-self: center;
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--accent-alt);
-}
-.project .agent-label.codex { color: var(--warn); }
-.project .agent-label.shell { color: var(--info); }
-.project .shell-row > button:not(.end) { grid-column: 2 / 4; }
+.project .shell-row { display: flex; gap: 5px; }
+.project .shell-row > button:not(.end) { flex: 1; min-width: 0; }
 
 .project button {
   font-size: 12px;
@@ -457,8 +413,6 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 }
 
 .project button:hover:not(:disabled) { background: var(--surface-hover); }
-.project button.primary { background: var(--accent); color: var(--bg-deep); font-weight: 600; }
-.project button.primary:hover { background: var(--accent-alt); }
 .project button:disabled { opacity: 0.4; cursor: default; }
 
 /* 되돌릴 수 없는 동작이라 다른 버튼과 색으로 구분한다. */
@@ -677,7 +631,6 @@ body.split .pane-head { display: flex; }
   border-radius: 4px;
   padding: 0 3px;
 }
-.tab-agent.codex { color: var(--warn); }
 .tab-agent.shell { color: var(--info); }
 
 /* 옆 창으로 보내기. 나뉘어 있을 때만 app.js가 hidden을 푼다. */
@@ -1063,7 +1016,7 @@ body.session-open.files-active #key-bar { display: none; }
   }
 
   /* 폰에서는 탭 줄이 화면을 다 먹지 않도록 좁히고, 손가락으로 밀어 넘긴다.
-     에이전트 태그는 남긴다 — 같은 프로젝트의 Claude/Codex/셸 탭을 구분하는
+     접속 방식 태그는 남긴다 — 같은 프로젝트의 SSH와 SFTP 탭을 구분하는
      유일한 표시라, 이름을 줄이는 편이 낫다. */
   .tab { max-width: 150px; padding-left: 7px; gap: 5px; }
   /* 좁은 화면에서는 분할 자체가 없다(app.js의 wideEnough). 검색은 물리 단축키가
@@ -1166,7 +1119,7 @@ body.session-open.files-active #key-bar { display: none; }
 }
 #server-fields legend { padding-right: 8px; }
 .field-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(112px, 39%); gap: 10px; }
-#connection-editor .method-picker { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+#connection-editor .method-picker { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .method-picker label { position: relative; }
 .method-picker input { position: absolute; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .method-picker span {
