@@ -31,6 +31,7 @@ from server.updates import UpdateError
 ROOT = Path(__file__).resolve().parents[1]
 DB = "data/connections.sqlite3"
 MANIFEST = "RELEASE.json"
+BACKUP_MANIFEST = "BACKUP.json"
 ROOT_FILES = {"VERSION", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "CHANGELOG.md",
               "install.sh", "start.sh", "stop.sh", "update.sh", "requirements.txt",
               "projects.example.json"}
@@ -218,17 +219,52 @@ def healthy(sock):
         return response.status == 200 and b"W-Term" in response.read(4096)
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as file:
+        for block in iter(lambda: file.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def verify_backup(backup):
+    """DB가 원래 없었던 경우와 백업 도중 또는 이후에 유실된 경우를 구분한다."""
+    try:
+        expected = json.loads(checked_path(backup, BACKUP_MANIFEST).read_bytes())
+        if not isinstance(expected, dict) or expected.keys() != {MANIFEST, "projects.json", DB}:
+            raise ValueError
+        for name, digest in expected.items():
+            path = checked_path(backup, name)
+            if name == DB and digest is None:
+                if path.exists():
+                    raise ValueError
+            elif not path.is_file() or file_digest(path) != digest:
+                raise ValueError
+    except (OSError, ValueError, RecursionError) as exc:
+        raise UpdateError("백업 파일이 누락되거나 변경되었습니다. 복구를 중단합니다.") from exc
+    return expected[DB] is not None
+
+
 def backup_files(root, backup, files):
     for name in sorted(files | {"projects.json"}):
         path = backup / name
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(checked_path(root, name), path)
     db = checked_path(root, DB)
-    if db.exists():
+    has_db = db.exists()
+    if has_db:
         (backup / DB).parent.mkdir(mode=0o700)
         with closing(sqlite3.connect(db)) as source, closing(sqlite3.connect(backup / DB)) as dest:
             source.backup(dest)
+            if dest.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                raise UpdateError("연결 DB 백업 검증에 실패했습니다.")
         (backup / DB).chmod(0o600)
+    metadata = {MANIFEST: file_digest(backup / MANIFEST),
+                "projects.json": file_digest(backup / "projects.json"),
+                DB: file_digest(backup / DB) if has_db else None}
+    (backup / BACKUP_MANIFEST).write_text(json.dumps(metadata), encoding="ascii")
+    inventory(backup)
+    verify_backup(backup)
 
 
 def replace_file(source, target):
@@ -253,13 +289,14 @@ def replace_files(root, source, old, new):
 
 
 def restore_data(root, backup):
+    has_db = verify_backup(backup)
     config = checked_path(root, "projects.json")
     if not config.exists() or config.read_bytes() != (backup / "projects.json").read_bytes():
         replace_file(backup / "projects.json", config)
     for suffix in ("-wal", "-shm", "-journal"):
         checked_path(root, DB + suffix).unlink(missing_ok=True)
     db = checked_path(root, DB)
-    if (backup / DB).exists():
+    if has_db:
         replace_file(backup / DB, db)
     else:
         db.unlink(missing_ok=True)
@@ -279,9 +316,9 @@ def apply(root, source, backups, *, rollback=False, yes=False):
     if not checked_path(root, "projects.json").is_file() or (root / ".venv").is_symlink():
         raise UpdateError("설치 폴더의 projects.json과 가상환경을 확인하세요.")
     if rollback:
-        if not checked_path(source, "projects.json").is_file() or not (source / ".venv/bin/python").is_file():
-            raise UpdateError("복구할 설정이나 가상환경이 없습니다.")
-        checked_path(source, DB)
+        verify_backup(source)
+        if not (source / ".venv/bin/python").is_file():
+            raise UpdateError("복구할 가상환경이 없습니다.")
         print("백업 시점 이후 변경한 설정과 저장한 연결도 백업 시점으로 돌아갑니다.")
     elif not (shutil.which("uv") or (Path.home() / ".local/bin/uv").is_file()):
         raise UpdateError("먼저 uv를 설치하세요.")
@@ -297,6 +334,8 @@ def apply(root, source, backups, *, rollback=False, yes=False):
     if (inventory(root) != old or running_pid(root) != pid
             or (root / "VERSION").read_text("ascii").strip() != current):
         raise UpdateError("설치 상태가 바뀌었습니다. 다시 확인하세요.")
+    if rollback:
+        verify_backup(source)
     backup = Path(tempfile.mkdtemp(prefix="backup-", dir=backups))
     print(f"백업 경로 {backup}")
     try:

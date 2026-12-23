@@ -174,6 +174,57 @@ def test_modified_install_and_cancel_never_stop_service(installed, monkeypatch):
     assert not list(backups.iterdir())
 
 
+@pytest.mark.parametrize("damage", ["missing", "truncated", "config", "metadata", "invalid"])
+def test_bad_backup_refused_before_stop(installed, monkeypatch, damage):
+    root, _, backups = installed
+    source = backups / "backup-old"
+    source.mkdir()
+    update.backup_files(root, source, update.inventory(root))
+    shutil.copytree(root / ".venv", source / ".venv")
+    if damage == "missing":
+        (source / update.DB).unlink()
+    elif damage == "truncated":
+        (source / update.DB).write_bytes(b"")
+    elif damage == "config":
+        (source / "projects.json").write_text('{"host":"localhost"}')
+    elif damage == "metadata":
+        (source / update.BACKUP_MANIFEST).unlink()
+    else:
+        (source / update.BACKUP_MANIFEST).write_text("{}")
+    monkeypatch.setattr(update, "running_pid", lambda _: 123)
+    monkeypatch.setattr(update, "preflight_restart", lambda *_: None)
+    monkeypatch.setattr(update, "stop", lambda *_: pytest.fail("unexpected stop"))
+    before = (root / update.DB).read_bytes()
+    with pytest.raises(UpdateError, match="백업"):
+        update.apply(root, source, backups, rollback=True, yes=True)
+    assert (root / update.DB).read_bytes() == before
+    assert (root / "projects.json").read_text() == "{}"
+    assert list(backups.iterdir()) == [source]
+
+
+def test_backup_records_intentional_db_absence(installed):
+    root, _, backups = installed
+    (root / update.DB).unlink()
+    update.backup_files(root, backups, update.inventory(root))
+    assert json.loads((backups / update.BACKUP_MANIFEST).read_bytes())[update.DB] is None
+    (root / update.DB).write_bytes(b"created by new version")
+    update.restore_data(root, backups)
+    assert not (root / update.DB).exists()
+
+
+def test_restore_rechecks_backup_before_touching_current_data(installed):
+    root, _, backups = installed
+    update.backup_files(root, backups, update.inventory(root))
+    (backups / update.DB).unlink()
+    (root / "projects.json").write_text('{"port":9999}')
+    wal = root / (update.DB + "-wal")
+    wal.write_bytes(b"current")
+    with pytest.raises(UpdateError, match="백업"):
+        update.restore_data(root, backups)
+    assert wal.read_bytes() == b"current"
+    assert (root / "projects.json").read_text() == '{"port":9999}'
+
+
 @pytest.mark.parametrize("failure", ["install", "startup"])
 def test_failed_update_rolls_back_code_venv_db_and_restart(installed, monkeypatch, failure):
     root, _, _ = installed
