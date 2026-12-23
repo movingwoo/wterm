@@ -28,6 +28,7 @@ server/session.py server/sftp.py server/updates.py
 static/index.html static/app.js static/style.css
 static/modules/connection-editor.js static/modules/connection-order.js
 static/modules/key-bar.js static/modules/project-sidebar.js
+static/modules/pane-layout.js static/modules/pane-dock.js
 static/modules/project-status.js static/modules/sftp.js static/modules/theme.js
 static/modules/webkit-ime.js static/modules/terminal-copy.js static/modules/updates.js
 static/vendor/addon-fit.js static/vendor/addon-search.js static/vendor/xterm.css static/vendor/xterm.js

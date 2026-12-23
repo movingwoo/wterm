@@ -43,6 +43,7 @@
 
   --scrim: rgba(17, 17, 27, 0.88);
   --shadow: rgba(17, 17, 27, 0.35);
+  --selection-bg: color-mix(in srgb, var(--accent) 20%, transparent);
 
   /* xterm은 CSS를 읽지 않는다. modules/theme.js가 이 토큰들을 읽어
      term.options.theme에 넣는다.
@@ -561,25 +562,54 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
 }
 
 /* ── 창(pane) ──────────────────────────────────────────────────────
-   최대 둘까지 좌우로 나뉜다. 세로 분할과 중첩은 없다 — 이유는 static/app.js의
-   "창(pane)" 주석 참고. 비율은 --split-ratio에 실려 스플리터 드래그로 바뀐다. */
+   각 그룹이 두 자식과 경계 하나의 크기를 정한다. 비율은 그룹별 --split-ratio에
+   실려 스플리터 드래그로 바뀐다. 행과 열 모두 min-content가 그리드를 밀지 않는다. */
 
 #panes {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-body.split #panes {
-  grid-template-columns:
-    minmax(0, calc(var(--split-ratio, 0.5) * 100%)) 6px minmax(0, 1fr);
+.pane-group {
+  display: grid;
+  min-width: 0;
+  min-height: 0;
 }
+.pane-group, .pane-guide {
+  --first: 1;
+  --last: 1;
+  --gap: 6px;
+  --available: calc(100% - var(--gap));
+  --unit: min(var(--minimum), var(--available) * 0.94 / (var(--first) + var(--last)));
+  --cut: clamp(var(--unit) * var(--first), var(--available) * var(--split-ratio),
+               var(--available) - var(--unit) * var(--last));
+}
+.pane-group.columns {
+  --minimum: 280px;
+  grid-template: minmax(0, 1fr) / var(--cut) var(--gap) minmax(0, 1fr);
+}
+.pane-group.rows {
+  --minimum: 150px;
+  grid-template: var(--cut) var(--gap) minmax(0, 1fr) / minmax(0, 1fr);
+}
+/* 최대화한 창만 절대 위치로 빠져도 숨은 형제들이 같은 격자와 PTY 크기를 유지한다. */
+.columns > .splitter { grid-column: 2; cursor: col-resize; }
+.columns > :last-child:not(.maximized) { grid-column: 3; }
+.rows > .splitter { grid-row: 2; cursor: row-resize; }
+.rows > :last-child:not(.maximized) { grid-row: 3; }
+#panes.zoomed .splitter, .pane[inert], .pane[inert] .term-host.active { visibility: hidden; }
+.pane.maximized { position: absolute; inset: 0; z-index: 3; background: var(--bg); }
 
 .pane {
+  position: relative;
+  container: pane / size;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  min-height: 0;
   overflow: hidden;
 }
 
@@ -588,13 +618,13 @@ body.split #panes {
 
 .splitter {
   background: var(--surface);
-  cursor: col-resize;
   touch-action: none; /* 드래그가 스크롤로 새지 않게 */
 }
-.splitter:hover { background: var(--accent); }
+.splitter:hover, .splitter:active, .splitter:focus-visible { background: var(--accent); }
 
 .pane-head {
   display: none;
+  min-height: 38px;
   flex: 0 0 auto;
   background: var(--bg-sunken);
   border-bottom: 1px solid var(--surface);
@@ -699,7 +729,7 @@ body.split .pane-head { display: flex; }
 }
 .tab-agent.shell { color: var(--info); }
 
-/* 옆 창으로 보내기. 나뉘어 있을 때만 app.js가 hidden을 푼다. */
+/* 옆 창으로 보내기. 이동할 수 있는 탭 또는 창이 있을 때 app.js가 hidden을 푼다. */
 /* 탭 안의 버튼은 창 버튼만큼 크게 만들 수 없다(탭이 몇 개만 열려도 줄이 어지럽다).
    대신 투명 배경을 버리고 옅은 칩 모양을 깔아서 "누를 수 있는 것"으로는 읽히게 한다.
    크기도 18 → 20px로 올렸다 — 18px는 마우스로도 빗나간다. */
@@ -717,7 +747,7 @@ body.split .pane-head { display: flex; }
   transition: background-color 90ms ease, color 90ms ease;
 }
 
-.tab-move { font-size: 12px; }
+.tab-move { width: auto; padding: 0 5px; font-size: 11px; white-space: nowrap; }
 .tab-close { font-size: 14px; }
 
 .tab-move:hover { background: var(--surface-active); color: var(--accent); }
@@ -731,6 +761,105 @@ body.split .pane-head { display: flex; }
    탭의 버튼이 가장 자주 눌리는 버튼이므로 그쪽을 한 단계 밝게 둔다. */
 .tab.active .tab-move,
 .tab.active .tab-close { background: var(--surface-hover); color: var(--text); }
+
+/* 창을 좁게 줄여도 탭 이름과 이동·닫기 버튼에 닿을 수 있어야 한다. */
+@container pane (max-width: 455px) {
+  body.split .pane-actions { gap: 3px; padding: 0 4px; }
+  body.split .pane-btn { padding: 0 6px; }
+  body.split .tab { max-width: 100%; gap: 4px; padding-left: 5px; }
+}
+@container pane (max-width: 370px) {
+  body.split .pane-head { flex-direction: column; }
+  body.split .tab-bar { flex: auto; }
+  body.split .pane-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    padding-block: 3px;
+  }
+}
+
+/* 분할과 탭 이동 모드에서만 보이는 방향 선택기. 미리보기는 창 크기를 바꾸지 않는다. */
+.tab.moving { border-color: var(--accent); }
+.pane-guide {
+  --minimum: 280px;
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  background: var(--shadow);
+  user-select: none;
+}
+.pane-guide[data-preview]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  background: var(--selection-bg);
+  pointer-events: none;
+}
+.pane-guide[data-preview="top"]::before { bottom: 50%; }
+.pane-guide[data-preview="bottom"]::before { top: 50%; }
+.pane-guide[data-preview="left"]::before { right: calc(100% - var(--cut)); }
+.pane-guide[data-preview="right"]::before { left: calc(var(--cut) + var(--gap)); }
+
+.dock-pad {
+  position: relative;
+  display: grid;
+  grid-template: repeat(3, minmax(0, 1fr)) / repeat(3, minmax(0, 1fr));
+  width: min(204px, 98%);
+  height: min(148px, 98%);
+  padding: 6px;
+  gap: 4px;
+  background: var(--bg-sunken);
+  border: 1px solid var(--surface-active);
+  border-radius: 12px;
+  box-shadow: 0 6px 24px var(--shadow);
+}
+.dock-pad button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border: 1px solid var(--surface-active);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dock-pad button::before {
+  content: "";
+  width: 13px;
+  height: 11px;
+  box-sizing: border-box;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+}
+.dock-pad [data-direction="top"] { grid-area: 1 / 2; }
+.dock-pad [data-direction="left"] { grid-area: 2 / 1; }
+.dock-pad [data-direction="center"] { grid-area: 2 / 2; }
+.dock-pad [data-direction="right"] { grid-area: 2 / 3; }
+.dock-pad [data-direction="bottom"] { grid-area: 3 / 2; }
+.dock-pad [data-direction="top"]::before { border-top-width: 5px; }
+.dock-pad [data-direction="bottom"]::before { border-bottom-width: 5px; }
+.dock-pad [data-direction="left"]::before { border-left-width: 6px; }
+.dock-pad [data-direction="right"]::before { border-right-width: 6px; }
+.dock-pad [data-direction="center"]::before { box-shadow: -2px -2px currentColor; }
+.dock-pad:has(:only-child) { width: 96px; height: 56px; grid-template: 1fr / 1fr; }
+.dock-pad button:only-child { grid-area: 1 / 1; }
+.dock-pad button.selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg-deep);
+}
+.dock-pad button:active { transform: translateY(1px); }
+.dock-pad button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@container pane (max-width: 170px) {
+  .dock-pad button::before { display: none; }
+}
 
 .term-stack { position: relative; flex: 1; min-height: 0; }
 

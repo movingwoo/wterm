@@ -12,6 +12,7 @@
 | 로그인 토큰, 소켓 접근 회수, 감사 기록 | [auth.py](../server/auth.py) · [audit.py](../server/audit.py) |
 | 저장한 서버와 연결, 상태 전파 | [connections.py](../server/connections.py) · [project_status.py](../server/project_status.py) |
 | 로컬·SSH 셸의 PTY, 재접속, 출력과 종료 | [session.py](../server/session.py) |
+| 터미널 창 배치와 탭 이동 | [pane-layout.js](../static/modules/pane-layout.js) · [pane-dock.js](../static/modules/pane-dock.js) |
 | 파일 탭, 전송, 호스트 키 검증 | [sftp.py](../server/sftp.py) · [host_keys.py](../server/host_keys.py) |
 | 탭과 분할 창, 입력, 목록과 편집 화면 | [app.js](../static/app.js) · [modules](../static/modules/) · [style.css](../static/style.css) |
 
@@ -122,6 +123,7 @@ CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_R
 전체 화면 터미널 복사와 붙여넣기, 파일 전송, 업데이트 알림과 인증 만료를
 Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하려면
 해당 엔진을 실행할 때 `BROWSER_PATH`에 경로를 지정하세요.
+[화면 분할 검사](../tests/browser/panes.cjs)는 파일 전송 중 탭을 옮기고 원격 파일과 원본을 비교합니다.
 
 ```bash
 npm install --prefix run/browser-tools --no-audit --no-fund playwright@1.63.0

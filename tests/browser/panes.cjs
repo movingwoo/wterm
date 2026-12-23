@@ -1,0 +1,256 @@
+// 같은 탭을 실제 PTY와 SFTP에 붙인 채 창의 배치만 바꾼다.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH, SHOTS } = process.env;
+
+async function check(page) {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(7000);
+  await page.addInitScript(() => {
+    window.sockets = [];
+    window.WebSocket = class extends WebSocket {
+      constructor(url) {
+        super(url);
+        if (!url.endsWith("/projects/ws")) sockets.push(this);
+      }
+      send(data) {
+        if (this.url.includes("/ws/") && typeof data === "string") {
+          const message = JSON.parse(data);
+          if (message.type === "resize") this.sizes = [...(this.sizes || []), message];
+          if (message.type === "input") this.inputs = (this.inputs || 0) + 1;
+        }
+        super.send(data);
+      }
+    };
+  });
+  await page.goto(TEST_BASE);
+  await page.locator("#login-password").fill(TEST_PWD);
+  await page.keyboard.press("Enter");
+  const shot = name => SHOTS && page.screenshot({path: path.join(SHOTS, name + "-" + BROWSER + ".png")});
+  const all = page.locator(".pane");
+  const files = page.locator(".tab:has(.tab-agent.sftp)");
+  const shell = name => page.locator(".tab:has(.tab-agent.shell)").filter({hasText: name});
+  const pane = tab => all.filter({has: tab});
+  const guide = (tab, side) => pane(tab).locator('.dock-pad [data-direction="' + side + '"]');
+  const local = shell("local"), ssh = shell("demo"), logs = shell("logs");
+  async function open(name) {
+    await page.locator(".project").filter({hasText: name}).locator(".shell-row button").first().click();
+    await pane(shell(name)).locator(".term-host.active .xterm-rows").filter({hasText: /[$%#] /}).waitFor();
+  }
+  async function move(tab, target, side) {
+    await tab.locator(".tab-move").click();
+    await guide(target, side).click();
+  }
+  async function startDrag(tab) {
+    const label = tab.locator(".tab-name");
+    await label.scrollIntoViewIfNeeded();
+    const box = await label.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + 5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + 35, {steps: 3});
+    await page.locator(".pane-guide").first().waitFor();
+  }
+  async function drop(target, side) {
+    const box = await guide(target, side).boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, {steps: 5});
+    await pane(target).locator('.pane-guide[data-preview="' + side + '"]').waitFor();
+    await page.mouse.up();
+    await page.locator(".pane-guide").first().waitFor({state: "detached"});
+  }
+  async function geometry() {
+    return Promise.all([local, ssh, files].map(tab => pane(tab).boundingBox()));
+  }
+  async function dragBar(bar, dx, dy) {
+    const box = await bar.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, {steps: 6});
+    await page.mouse.up();
+  }
+  async function assertSockets(count) {
+    assert.deepEqual(await page.evaluate(() => sockets.map(s => s.readyState)), Array(count).fill(1));
+  }
+
+  await open("local");
+  await open("demo");
+  await page.locator(".open-files").click();
+  await page.locator(".sftp-list").getByText("새 폴더").waitFor();
+  await assertSockets(3);
+  await files.locator(".tab-move").click();
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator(".pane-guide").count(), 0);
+  await files.locator(".tab-move").click();
+  await page.locator(".project").filter({hasText: "logs"}).locator(".shell-row button").click();
+  assert.equal(await logs.count(), 0);
+  assert.equal(await page.locator(".pane-guide").count(), 0);
+  await startDrag(ssh);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await startDrag(files);
+  await page.mouse.move(8, 12);
+  await page.mouse.up();
+  assert.equal(await all.count(), 1);
+  assert.equal(await files.getAttribute("aria-selected"), "true");
+  assert.equal(await page.locator(".pane-guide").count(), 0);
+
+  await move(ssh, local, "right");
+  await move(files, ssh, "bottom");
+  const three = await geometry();
+  assert.equal(await all.count(), 3);
+  assert.ok(three[0].x < three[1].x && three[1].x === three[2].x);
+  assert.ok(three[0].height > three[1].height && three[1].y < three[2].y);
+  await pane(local).locator(".pane-merge-btn").click();
+  assert.equal(await all.count(), 1);
+  assert.equal(new URL(page.url()).hash, "#demo/sftp");
+  await startDrag(ssh);
+  await drop(local, "right");
+  await startDrag(files);
+  await shot("dock");
+  await drop(ssh, "bottom");
+  assert.deepEqual(await geometry(), three);
+  console.log("cancel, button and pointer docking, merge and focused hash OK");
+
+  const widthBar = page.locator('.splitter[aria-orientation="vertical"]');
+  const heightBar = page.locator('.splitter[aria-orientation="horizontal"]');
+  await dragBar(widthBar, -90, 0);
+  await dragBar(heightBar, 0, 60);
+  const resized = await geometry();
+  assert.ok(resized[0].width < three[0].width && resized[1].height > three[1].height);
+  await shot("three");
+  await ssh.locator(".tab-name").dblclick();
+  assert.deepEqual(await pane(ssh).boundingBox(), await page.locator("#panes").boundingBox());
+  const full = await page.evaluate(() => sockets[1].sizes.at(-1));
+  assert.ok(await local.isHidden());
+  await ssh.locator(".tab-name").dblclick();
+  assert.deepEqual(await geometry(), resized);
+  await assertSockets(3);
+  const size = await page.evaluate(() => sockets[1].sizes.at(-1));
+  assert.ok(size.rows < full.rows && size.cols < full.cols);
+  await page.keyboard.insertText("printf 'PTY-%s ' REMOTE; stty size");
+  await page.keyboard.press("Enter");
+  await pane(ssh).locator(".xterm-rows").filter({hasText: "PTY-REMOTE " + size.rows + " " + size.cols}).waitFor();
+  assert.equal(await page.evaluate(() => sockets[0].inputs || 0), 0);
+  for (const [tab, text] of [[local, "local"], [ssh, "REMOTE"]]) {
+    await pane(tab).locator(".pane-search-btn").click();
+    await pane(tab).locator(".search-bar input").fill(text);
+  }
+  assert.deepEqual(await page.locator(".search-bar:not([hidden]) input").evaluateAll(els => els.map(el => el.value)),
+    ["local", "REMOTE"]);
+  await page.keyboard.press("Escape");
+  assert.ok(await pane(local).locator(".search-bar").isVisible());
+  await pane(local).locator(".search-bar input").press("Escape");
+  assert.equal(await page.locator(".search-bar:visible").count(), 0);
+  console.log("independent split ratios, maximize and restore, PTY size, focus and search OK");
+
+  await pane(local).locator(".pane-split-btn").click();
+  await guide(local, "top").click();
+  await page.locator(".pane.empty.focused").waitFor();
+  await open("logs");
+  assert.equal(await all.count(), 4);
+  assert.equal(await page.locator(".pane-split-btn:visible").count(), 0);
+  assert.ok((await pane(logs).boundingBox()).y < (await pane(local).boundingBox()).y);
+  await shot("four");
+  await assertSockets(4);
+  // 다른 창이 최대화된 동안 도착한 출력은 복원할 때 읽은 것으로 처리한다.
+  await page.keyboard.insertText("while [ ! -e ready ]; do sleep 0.1; done; printf 'LOG-%s' READY");
+  await page.keyboard.press("Enter");
+  await ssh.locator(".tab-name").dblclick();
+  fs.writeFileSync(path.join(TEST_DIR, "ready"), "");
+  await page.locator(".tab.unread").filter({hasText: "logs"}).waitFor({state: "attached"});
+  await ssh.locator(".tab-name").dblclick();
+  assert.equal(await page.locator(".tab.unread").count(), 0);
+  await pane(logs).locator(".xterm-rows").filter({hasText: "LOG-READY"}).waitFor();
+
+  // 첫 청크가 원격에 도착한 뒤에만 두 번째 청크 읽기를 보류한다.
+  await page.evaluate(() => {
+    const read = Blob.prototype.arrayBuffer;
+    const resume = new Promise(resolve => { window.resumeUpload = resolve; });
+    let reads = 0;
+    Blob.prototype.arrayBuffer = async function () {
+      if (++reads === 2) {
+        window.inFlight = true;
+        await resume;
+      }
+      return read.call(this);
+    };
+  });
+  const bytes = Buffer.alloc(512 * 1024, 37);
+  await page.locator('.sftp input[type="file"]').setInputFiles({
+    name: "옮기는 중.bin", mimeType: "application/octet-stream", buffer: bytes,
+  });
+  await page.waitForFunction(() => window.inFlight);
+  await local.locator(".tab-name").click();
+  await page.keyboard.insertText("printf 'LOCAL-%s' UPLOADING");
+  await page.keyboard.press("Enter");
+  await pane(local).locator(".xterm-rows").filter({hasText: "LOCAL-UPLOADING"}).waitFor();
+  await files.locator(".tab-move").click();
+  assert.deepEqual(await page.locator(".dock-pad button").evaluateAll(els => els.map(el => el.dataset.direction)),
+    ["center", "center", "center"]);
+  await guide(logs, "center").click();
+  assert.equal(await all.count(), 3);
+  assert.equal(await pane(logs).locator(".tab").count(), 2);
+  await files.locator(".tab-name").dblclick();
+  await page.locator(".maximized .pane-split-btn").click();
+  await pane(files).locator(".pane-merge-btn").click();
+  await page.evaluate(() => resumeUpload());
+  await page.locator(".sftp-footer").filter({hasText: "업로드 완료"}).waitFor();
+  assert.deepEqual(fs.readFileSync(path.join(TEST_DIR, "옮기는 중.bin")), bytes);
+  await assertSockets(4);
+  assert.equal(await all.count(), 1);
+  console.log("four panes, center-only docking, live SFTP upload through reparent and merge OK");
+
+  await move(ssh, local, "left");
+  await move(logs, local, "top");
+  await logs.locator(".tab-close").click();
+  assert.equal(await all.count(), 2);
+  assert.equal((await pane(local).boundingBox()).height, (await pane(ssh).boundingBox()).height);
+  await move(files, local, "bottom");
+  await ssh.locator(".tab-name").dblclick();
+  await page.setViewportSize({width: 899, height: 760});
+  await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+  assert.equal(await page.locator(".splitter, .pane-guide, .tab-move:visible, .pane-split-btn:visible").count(), 0);
+  assert.equal(await ssh.getAttribute("aria-selected"), "true");
+  assert.equal(new URL(page.url()).hash, "#demo/shell");
+  await page.setViewportSize({width: 900, height: 760});
+  await page.locator(".pane-split-btn").waitFor();
+  assert.equal(await all.count(), 1);
+  await page.locator('button[data-theme="light"]').click();
+  for (let i = 0; i < 3; i++) {
+    await pane(ssh).locator(".pane-split-btn").click();
+    await guide(ssh, "right").click();
+  }
+  assert.ok(await all.evaluateAll(els => els.length === 4 && els.every(el => el.clientWidth >= 130)));
+  await shot("four-narrow");
+  await pane(ssh).locator(".pane-merge-btn").click();
+  if (BROWSER === "chromium") {
+    await page.setViewportSize({width: 1200, height: 760});
+    await move(ssh, local, "bottom");
+    await files.locator(".tab-move").click();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled: true});
+    await page.waitForFunction(() => matchMedia("(pointer: coarse)").matches &&
+      document.querySelectorAll(".pane").length === 1);
+    assert.equal(await page.locator(".pane-guide, .pane-split-btn:visible, .tab-move:visible").count(), 0);
+    await cdp.detach();
+  }
+  assert.deepEqual(await page.evaluate(() => sockets.slice(0, 2).map(s => Math.min(...s.sizes.map(size => size.cols)) > 2)),
+    [true, true]);
+  assert.deepEqual(errors, []);
+  for (const name of ["local", "logs", "demo"]) {
+    const result = await page.request.post(TEST_BASE + "/api/session/end?project=" + name, {headers: {Origin: TEST_BASE}});
+    assert.equal(result.status(), 200);
+  }
+  console.log("closing last tab, narrow collapse, exact 900px threshold OK");
+}
+
+(async () => {
+  const browser = await require("playwright")[BROWSER].launch({executablePath: BROWSER_PATH});
+  try {
+    await check(await browser.newPage({viewport: {width: 1440, height: 900}, colorScheme: "dark"}));
+  } finally {
+    await browser.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -63,6 +63,7 @@ async function checkShellTabs(pc, mobile, id) {
   const screen = pc.locator(".term-host.active .xterm-rows");
   const secondary = TEST_BASE + "/#" + id + "/shell/2";
   await pc.locator(".pane-split-btn").click();
+  await pc.getByRole("button", {name: "오른쪽 분할"}).click();
   await connection.locator(".connection-new").click();
   await pc.waitForURL(secondary);
   const second = pc.locator(".pane").last().locator(".xterm-rows");
@@ -194,6 +195,7 @@ async function checkShellTabs(pc, mobile, id) {
     await pc.keyboard.press("Enter");
     await pc.locator(".xterm-rows").filter({hasText: "READY-SSH"}).waitFor();
     await pc.locator(".pane-split-btn").click();
+    await pc.getByRole("button", {name: "오른쪽 분할"}).click();
     await open(pc, "개발 파일");
     await pc.locator(".sftp-list").getByText("한글 테스트.txt").waitFor();
     await open(pc, "개발 터미널");
@@ -214,7 +216,7 @@ async function checkShellTabs(pc, mobile, id) {
       await pc.locator('button[data-theme="' + theme + '"]').click();
       assert.ok(await pc.locator("#sidebar").evaluate(side => side.scrollWidth <= side.clientWidth));
     }
-    await pc.locator(".pane-split-btn").first().click();
+    await pc.locator(".pane-merge-btn").first().click();
     assert.equal(await pc.locator(".pane").count(), 1);
     await open(pc, "개발 파일");
     const hash = pc.url();
