@@ -1,5 +1,6 @@
 """설치 파일 구성과 실행 권한을 네트워크 없이 확인한다."""
 import hashlib
+import json
 import re
 import shutil
 import stat
@@ -48,10 +49,15 @@ def test_release_files_and_checksums(checkout, tmp_path):
     ]
 
     def check(folder, service, entries):
-        expected = {*package_release.COMMON, service}
+        expected = {*package_release.COMMON, service, "RELEASE.json"}
+        payload = {name.removeprefix(folder + "/"): data for name, _, data in entries}
+        assert json.loads(payload.pop("RELEASE.json")) == {
+            name: hashlib.sha256(data).hexdigest() for name, data in payload.items()
+        }
         assert runtime <= expected
         assert {"LICENSE", "THIRD_PARTY_NOTICES.md", "install.sh", "start.sh", "stop.sh",
-                "scripts/setup_password.py", "requirements.txt", "projects.example.json"} <= expected
+                "scripts/setup_password.py", "requirements.txt", "projects.example.json",
+                "update.sh", "scripts/update.py", "server/updates.py"} <= expected
         assert sorted(name for name, _, _ in entries) == sorted(f"{folder}/{p}" for p in expected)
         for name, mode, data in entries:
             assert stat.S_IMODE(mode) == (0o755 if name.endswith(".sh") else 0o644)

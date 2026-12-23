@@ -4,6 +4,7 @@ from __future__ import annotations
 import gzip
 import hashlib
 import io
+import json
 import re
 import stat
 import tarfile
@@ -17,16 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 # 실행 중인 설치에서도 만들 수 있으므로 디렉터리 전체를 수집하지 않는다.
 COMMON = """
 VERSION LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md
-install.sh start.sh stop.sh requirements.txt projects.example.json scripts/setup_password.py
+install.sh start.sh stop.sh update.sh requirements.txt projects.example.json
+scripts/setup_password.py scripts/update.py
 docs/README.md docs/configuration.md docs/connections.md docs/operations.md
 docs/reverse-proxy.md docs/security.md
 server/__init__.py server/__main__.py server/audit.py server/auth.py server/config.py
 server/connections.py server/host_keys.py server/main.py server/project_status.py
-server/session.py server/sftp.py
+server/session.py server/sftp.py server/updates.py
 static/index.html static/app.js static/style.css
-static/modules/connection-editor.js static/modules/key-bar.js static/modules/project-sidebar.js
+static/modules/connection-editor.js static/modules/connection-order.js
+static/modules/key-bar.js static/modules/project-sidebar.js
 static/modules/project-status.js static/modules/sftp.js static/modules/theme.js
-static/modules/webkit-ime.js
+static/modules/webkit-ime.js static/modules/terminal-copy.js static/modules/updates.js
 static/vendor/addon-fit.js static/vendor/addon-search.js static/vendor/xterm.css static/vendor/xterm.js
 """.split()
 
@@ -86,7 +89,13 @@ def build(output: Path) -> None:
             (tar, linux, "scripts/install-systemd.sh", write_linux),
             (zipped, macos, "scripts/install-launchd.sh", write_macos),
         ):
-            write(path, folder, {**files, service: read_source(service)})
+            payload = {**files, service: read_source(service)}
+            # 다음 업데이트가 배포 파일과 사용자가 추가한 파일을 구분할 수 있게 한다.
+            payload["RELEASE.json"] = json.dumps(
+                {name: hashlib.sha256(data).hexdigest() for name, data in payload.items()},
+                sort_keys=True, indent=2,
+            ).encode("ascii")
+            write(path, folder, payload)
         sums = Path(staging) / "SHA256SUMS"
         sums.write_text("".join(
             f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"

@@ -1,6 +1,6 @@
 """PTY 기반 로컬 및 SSH 셸 세션 관리.
 
-- 프로젝트(cwd)당 최대 1개의 라이브 세션을 유지한다 (온디맨드).
+- 세션 키당 최대 1개의 라이브 세션을 유지한다. 같은 연결의 셸은 번호로 구분한다.
 - WebSocket이 끊겨도 유예 시간(grace_seconds) 동안 프로세스를 유지하고,
   재연결되면 그대로 이어붙인다. 유예 시간이 지나면 SIGHUP → SIGTERM → SIGKILL
   순으로 프로세스 그룹 전체를 종료한다.
@@ -26,6 +26,7 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable
 from typing import AsyncIterator, Awaitable
+from weakref import WeakValueDictionary
 
 from fastapi import WebSocket
 
@@ -265,11 +266,12 @@ class Session:
         done = self._loop.create_future()
         return self._enqueue_outbound(_Outbound(kind, payload, done))
 
-    def send_status(self, message: str) -> None:
+    def send_status(self, message: str, *, session: int | None = None) -> None:
         """PTY 출력과 순서가 섞이지 않도록 status도 같은 writer에 넣는다."""
-        self._enqueue_outbound(_Outbound("text", json.dumps({
-            "type": "status", "message": message,
-        })))
+        payload: dict[str, object] = {"type": "status", "message": message}
+        if session is not None:
+            payload["session"] = session
+        self._enqueue_outbound(_Outbound("text", json.dumps(payload)))
 
     async def _outbound_writer(
         self, ws: WebSocket, queue: asyncio.Queue[_Outbound]
@@ -685,8 +687,13 @@ class Session:
             pass
 
 
+def shell_key(project: str, number: int = 1) -> str:
+    """기본 셸 키는 그대로 두고 추가 셸에만 번호를 붙인다."""
+    return f"{project}#shell" if number == 1 else f"{project}#shell:{number}"
+
+
 class SessionManager:
-    """프로젝트 이름 → 라이브 세션 매핑."""
+    """세션 키별로 PTY와 상태 전환 잠금을 관리한다."""
 
     def __init__(
         self,
@@ -698,7 +705,8 @@ class SessionManager:
         self.idle_seconds = idle_seconds
         self._state_changed = state_changed
         self.sessions: dict[str, Session] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        # 추가 셸마다 새 키가 생긴다. 보유자와 대기자가 모두 떠난 잠금은 회수한다.
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def _lock_for(self, session_key: str) -> asyncio.Lock:
         lock = self._locks.get(session_key)
@@ -728,6 +736,24 @@ class SessionManager:
             return None
         return s
 
+    def live_shells(self) -> dict[str, dict[int, Session]]:
+        """실행 중인 셸을 한 번만 순회해 연결별로 묶는다."""
+        result: dict[str, dict[int, Session]] = {}
+        for key in list(self.sessions):
+            session = self.get_live(key)
+            if session is not None:
+                # 기존 프로젝트 이름에도 #이 들어갈 수 있다.
+                project, _, agent = key.rpartition("#")
+                number = int(agent.partition(":")[2] or "1")
+                result.setdefault(project, {})[number] = session
+        return result
+
+    def _session_changed(self, key: str) -> None:
+        # 구독자가 없어도 자연 종료한 추가 셸의 replay 버퍼를 회수한다.
+        self.get_live(key)
+        if self._state_changed is not None:
+            self._state_changed()
+
     def start_locked(
         self,
         project_name: str,
@@ -745,7 +771,7 @@ class SessionManager:
             ssh=ssh, idle_seconds=self.idle_seconds,
             transport=transport,
             project_env=project_env,
-            state_changed=self._state_changed,
+            state_changed=lambda: self._session_changed(project_name),
             grace_expired=lambda expired: self._expire_grace(project_name, expired),
             idle_expired=lambda expired: self._expire_idle(project_name, expired),
         )

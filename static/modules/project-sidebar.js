@@ -1,11 +1,13 @@
 /* 프로젝트 카드 DOM과 세션 시작/재접속/종료 액션을 담당한다. */
 import { agentFor, createConnectionEditor, destination, methodLabel } from "./connection-editor.js";
+import { createConnectionOrder } from "./connection-order.js";
 
 export function createProjectSidebar({
   root,
   getProjects,
   getCatalog,
   getActiveTab,
+  getTabs,
   findTab,
   openTab,
   closeTab,
@@ -19,6 +21,7 @@ export function createProjectSidebar({
   const cards = root.querySelector(".legacy-list");
   const sync = document.getElementById("sync-status");
   const editor = createConnectionEditor({ getCatalog, showLogin, endConnection });
+  const order = createConnectionOrder(list, renderConnections, showLogin, syncStatus);
   let hadConnections;
 
   function syncStatus(message = "") {
@@ -26,21 +29,49 @@ export function createProjectSidebar({
     sync.textContent = message;
   }
 
-  async function endConnection(row, tab) {
-    if (row.method === "sftp") return closeTab(tab);
+  async function endConnection(row, session = 1) {
+    if (row.method === "sftp") {
+      const tab = findTab(row.id, "sftp", session);
+      if (tab) closeTab(tab);
+      return;
+    }
     const params = new URLSearchParams({ project: row.id, agent: agentFor(row) });
+    if (session !== 1) params.set("session", session);
     const response = await fetch("/api/session/end?" + params, { method: "POST" });
     if (response.status === 401) return showLogin();
     if (!response.ok) throw new Error("세션을 종료하지 못했습니다. 다시 시도하세요.");
   }
 
+  function sessionChoices(row, sessions, byNumber) {
+    const choices = document.createElement("div");
+    choices.className = "connection-sessions";
+    const agent = agentFor(row);
+    for (const number of sessions) {
+      const tab = byNumber.get(number);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "#" + number + (tab?.ws || agent === "sftp" ? " 보기" : " 재접속");
+      button.setAttribute("aria-label", row.name + " " + button.textContent);
+      button.setAttribute("aria-current", String(tab === getActiveTab()));
+      // 상태 목록이 새 셸의 번호보다 먼저 올 수 있다. 그사이 같은 셸을 다시 열지 않는다.
+      button.disabled = !tab && !!byNumber.get("new")?.ws;
+      button.onclick = () => openTab(row.id, agent, number, { existingOnly: true });
+      choices.append(button);
+    }
+    return choices;
+  }
+
   function renderConnections() {
+    // 드래그 중에는 포인터를 캡처한 손잡이를 보존하고, 끝나면 최신 목록을 그린다.
+    if (order.dragging()) return;
+    const focusId = document.activeElement.closest(".connection-grip")?.parentElement.dataset.id;
     const { connections, servers } = getCatalog();
     const hasConnections = connections.length > 0;
     if (hadConnections !== hasConnections) legacy.open = !hasConnections;
     hadConnections = hasConnections;
     legacy.hidden = !getProjects().length;
     list.replaceChildren();
+    list.classList.toggle("sortable", connections.length > 1);
     if (!hasConnections) {
       const empty = document.createElement("p");
       empty.textContent = "자주 쓰는 연결을 추가해 한 번에 여세요.";
@@ -48,13 +79,25 @@ export function createProjectSidebar({
       return;
     }
     const targets = new Map(servers.map(s => [s.id, destination(s)]));
+    const allTabs = getTabs();
+    const focused = getActiveTab();
     for (const row of connections) {
       const target = targets.get(row.server_id) || "W-Term";
       const agent = agentFor(row);
-      const tab = findTab(row.id, agent);
+      const tabs = allTabs.filter(t => t.name === row.id && t.agent === agent);
+      const byNumber = new Map(tabs.map(t => [t.session, t]));
+      // 파일 탭은 이 브라우저에서만 고른다. 셸은 다른 기기와 유예 중인 세션도 포함한다.
+      const sessions = agent === "sftp"
+        ? [...byNumber.keys()].sort((a, b) => a - b)
+        : row.sessions || [];
+      const active = tabs.includes(focused);
+      const connected = t => t.session !== "new" && t.statusCls !== "disconnected";
+      const preferred = active && connected(focused) ? focused : tabs.find(connected);
+      const current = preferred?.session ?? sessions[0] ?? 1;
+      const tab = byNumber.get(current);
       const line = document.createElement("div");
-      const active = !!tab && tab === getActiveTab();
       line.className = "connection-row" + (active ? " active" : "");
+      if (connections.length > 1) order.addHandle(line, row);
       const open = document.createElement("button");
       open.className = "connection-open";
       open.type = "button";
@@ -75,19 +118,37 @@ export function createProjectSidebar({
       detail.textContent = (issue ? "접속 실패 · " : "") + target;
       if (row.settings_pending) detail.textContent = "다음 접속 · " + target;
       open.title = [row.name, methodLabel[row.method], target, row.path || "홈", state].join(" · ");
-      if (row.settings_pending) open.title += " · 실행 중인 세션은 변경 전 설정 사용";
+      if (row.settings_pending) open.title += " · 변경 전 설정을 쓰는 세션이 있습니다";
       open.append(dot, title, type, detail);
-      open.onclick = () => openTab(row.id, agent);
+      open.disabled = !tab && !!byNumber.get("new")?.ws;
+      open.onclick = () => openTab(row.id, agent, current);
+      line.append(open);
+      if (row.live || tabs.length) {
+        line.classList.add("has-tabs");
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "connection-new";
+        add.textContent = "＋";
+        add.title = row.name + " 새 탭 열기";
+        add.setAttribute("aria-label", add.title);
+        add.onclick = () => openTab(row.id, agent,
+          agent === "sftp" ? (sessions.at(-1) || 0) + 1 : "new");
+        line.append(add);
+      }
       const more = document.createElement("button");
       more.type = "button";
       more.className = "connection-more";
       more.textContent = "⋯";
       more.setAttribute("aria-label", row.name + " 더보기");
       more.setAttribute("aria-haspopup", "dialog");
-      more.onclick = () => editor.more(row, tab);
-      line.append(open, more);
+      more.onclick = () => editor.more(row, sessions);
+      line.append(more);
+      if (sessions.length > 1 || sessions[0] > 1) {
+        line.append(sessionChoices(row, sessions, byNumber));
+      }
       list.append(line);
     }
+    if (focusId) list.querySelector(`[data-id="${focusId}"] .connection-grip`)?.focus();
   }
 
   function makeEndButton(project) {
@@ -169,5 +230,5 @@ export function createProjectSidebar({
     }
   }
 
-  return { render, syncStatus, closeEditor: editor.close };
+  return { render, syncStatus, closeEditor() { order.cancel(); editor.close(); } };
 }

@@ -210,22 +210,27 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     actions.append(button("서버 추가", () => editServer(), "primary"));
   }
 
-  function more(row, tab) {
+  function more(row, sessions) {
     view(row.name, "actions", row);
     const file = row.method === "sftp";
     actions.append(button("편집", () => edit(row)), button("복제", () => edit(row, true)));
-    const end = button("세션 종료", () => {
-      if (confirm("‘" + row.name + "’ 세션을 종료할까요?")) {
-        perform(() => endConnection(row, tab));
-      }
-    });
-    end.disabled = file ? !tab : !row.live;
+    for (const number of sessions.length ? sessions : [null]) {
+      const numbered = sessions.length > 1 || number > 1;
+      const end = button(numbered ? "세션 #" + number + " 종료" : "세션 종료", () => {
+        const label = numbered ? number + "번 세션" : "세션";
+        if (confirm("‘" + row.name + "’의 " + label + "을 종료할까요?")) {
+          perform(() => endConnection(row, number));
+        }
+      });
+      end.disabled = !number;
+      actions.append(end);
+    }
     const del = button("삭제", () => remove("connections", row), "danger");
     del.disabled = row.live;
-    actions.append(end, del);
-    if (row.live) note(file && !tab
+    actions.append(del);
+    if (row.live) note(file && !sessions.length
       ? "다른 기기의 파일 탭을 닫은 뒤 삭제할 수 있습니다."
-      : "세션을 종료한 뒤 삭제할 수 있습니다.");
+      : "모든 세션을 종료한 뒤 삭제할 수 있습니다.");
     actions.querySelector("button").focus();
   }
 

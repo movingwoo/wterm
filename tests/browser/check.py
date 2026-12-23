@@ -65,8 +65,11 @@ Host wt-password
         await asyncio.to_thread(run_browser, key.get_fingerprint())
 
 
-@pytest.mark.parametrize("suite", ["ime", "connections", "expiry"])
+@pytest.mark.parametrize("suite", ["ime", "clipboard", "connections", "updates", "expiry"])
 def test_browser(suite, start_server, repo_copy):
+    if suite == "updates":
+        with (repo_copy / "server/updates.py").open("a") as module:
+            module.write('\ndef latest_release(): return {"version": "999.0.0"}\n')
     if suite == "expiry":
         auth = repo_copy / "server/auth.py"
         auth.write_text(auth.read_text().replace(

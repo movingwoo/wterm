@@ -4,7 +4,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH, SHOTS } = process.env;
 const errors = [];
-const screenshot = (page, name) => SHOTS && page.screenshot({path: path.join(SHOTS, name + "-" + BROWSER + ".png")});
+const screenshot = (page, name) => SHOTS && page.screenshot({
+  path: path.join(SHOTS, name + "-" + BROWSER + ".png"), animations: "disabled",
+});
 const dialog = page => page.locator("#connection-editor");
 const field = (page, name) => dialog(page).locator('[name="' + name + '"]');
 const row = (page, label) => page.locator(".connection-row").filter({hasText: label});
@@ -36,6 +38,84 @@ async function save(page) {
 }
 async function pick(page, method) {
   await dialog(page).locator('input[value="' + method + '"]').check();
+}
+
+async function checkFileTabs(pc) {
+  const files = row(pc, "서버 파일");
+  await files.locator(".connection-new").click();
+  const active = pc.locator(".term-host.active");
+  await active.locator(".sftp-list").getByText("새 폴더").click();
+  await active.locator(".sftp-footer").getByText("빈 폴더입니다.").waitFor();
+  await files.getByText("#1 보기").click();
+  await active.locator(".sftp-list").getByText("한글 테스트.txt").waitFor();
+  assert.equal(await pc.locator(".term-host.sftp").count(), 2);
+  await more(pc, "서버 파일");
+  await action(pc, "세션 #2 종료");
+  await dialog(pc).waitFor({state: "hidden"});
+  assert.equal(await pc.locator(".term-host.sftp").count(), 1);
+  await active.getByText("새로고침").click();
+  await active.locator(".sftp-list").getByText("사본.txt").waitFor();
+}
+
+async function checkShellTabs(pc, mobile, id) {
+  const name = "로컬 작업";
+  const connection = row(pc, name);
+  const screen = pc.locator(".term-host.active .xterm-rows");
+  const secondary = TEST_BASE + "/#" + id + "/shell/2";
+  await pc.locator(".pane-split-btn").click();
+  await connection.locator(".connection-new").click();
+  await pc.waitForURL(secondary);
+  const second = pc.locator(".pane").last().locator(".xterm-rows");
+  await second.filter({hasText: /[$%#] /}).waitFor();
+  await pc.keyboard.insertText('export WT_VALUE=second; echo "CREATED-$WT_VALUE"');
+  await pc.keyboard.press("Enter");
+  await second.filter({hasText: "CREATED-second"}).waitFor();
+  await open(pc, name);
+  assert.equal(pc.url(), secondary);
+  assert.equal(await pc.locator(".tab").count(), 2);
+  assert.equal(await pc.locator(".connection-row").count(), 1);
+  assert.equal(await pc.evaluate(() => window.sockets.filter(s => s.url.includes("/ws/")).length), 2);
+  for (const theme of ["light", "system", "dark"]) {
+    await pc.locator('button[data-theme="' + theme + '"]').click();
+    assert.ok(await pc.locator("#sidebar").evaluate(side => side.scrollWidth <= side.clientWidth));
+    await screenshot(pc, "shells-" + theme);
+  }
+  await pc.evaluate(() => window.sockets.find(s => s.url.includes("session=new")).close(3999));
+  await second.filter({hasText: "재접속했습니다"}).waitFor();
+  assert.equal(await pc.evaluate(() => window.sockets.filter(s => s.url.includes("session=new")).length), 1);
+  await pc.reload();
+  await screen.filter({hasText: "CREATED-second"}).waitFor();
+  assert.equal(await pc.locator(".tab").count(), 1);
+  await pc.locator(".tab-close").click();
+  await connection.getByText("#2 재접속").click();
+  await screen.filter({hasText: "CREATED-second"}).waitFor();
+  await connection.getByText("#1 재접속").click();
+  await screen.filter({hasText: "RESTORED-shell"}).waitFor();
+
+  await row(mobile, name).locator(".connection-new").click();
+  await mobile.waitForURL(TEST_BASE + "/#" + id + "/shell/3");
+  await mobile.locator(".xterm-rows").filter({hasText: /[$%#] /}).waitFor();
+  assert.equal(await mobile.locator("#sidebar").getAttribute("inert"), "");
+  await mobile.locator("#sidebar-toggle").click();
+  await row(mobile, name).getByText("#3 보기").waitFor();
+  await screenshot(mobile, "shells-mobile");
+  assert.ok(await mobile.locator("#sidebar").evaluate(side => side.scrollWidth <= side.clientWidth));
+  await more(pc, name);
+  await action(pc, "세션 #2 종료");
+  await connection.getByText("#2 보기").waitFor({state: "detached"});
+  await open(pc, name);
+  await pc.keyboard.insertText('echo "ALIVE-$WT_VALUE"');
+  await pc.keyboard.press("Enter");
+  await screen.filter({hasText: "ALIVE-shell"}).waitFor();
+  await more(pc, name);
+  await action(pc, "세션 #3 종료");
+  await mobile.locator(".tab-dot.disconnected").waitFor();
+  await mobile.goto(secondary);
+  await mobile.reload();
+  await row(mobile, name).locator(".connection-dot.live").waitFor({state: "attached"});
+  assert.equal(await mobile.locator(".tab").count(), 0);
+  assert.equal(await mobile.evaluate(() => window.sockets.filter(s => s.url.includes("/ws/")).length), 0);
+  console.log("independent tabs, numbered reconnect, hash, cross-device creation and targeted end OK");
 }
 
 (async () => {
@@ -70,10 +150,44 @@ async function pick(page, method) {
     await save(pc);
     await row(mobile, "개발 파일").waitFor();
     assert.equal(await mobile.locator(".connection-row").count(), 2);
+    const grip = row(pc, "개발 파일").locator(".connection-grip");
+    const from = await grip.boundingBox();
+    const to = await row(pc, "개발 터미널").boundingBox();
+    const dragUp = async () => {
+      await pc.mouse.move(from.x + 10, from.y + 15);
+      await pc.mouse.down();
+      await pc.mouse.move(from.x + 10, to.y + 8, {steps: 5});
+      await pc.locator(".drop-before").waitFor();
+    };
+    await dragUp();
+    await pc.keyboard.press("Escape");
+    await pc.mouse.up();
+    assert.equal(await pc.locator(".connection-row strong").first().textContent(), "개발 터미널");
+    await dragUp();
+    await pc.mouse.up();
+    const first = (page, name) => page.locator(".connection-row").first().filter({hasText: name}).waitFor();
+    await first(pc, "개발 파일");
+    await first(mobile, "개발 파일");
+    await grip.press("ArrowDown");
+    await first(pc, "개발 터미널");
+    await first(mobile, "개발 터미널");
+    assert.ok(await grip.evaluate(item => document.activeElement === item));
+    if (BROWSER === "chromium") {
+      const cdp = await mobile.context().newCDPSession(mobile);
+      const touch = (type, ...touchPoints) => cdp.send("Input.dispatchTouchEvent", {type, touchPoints});
+      const handle = await row(mobile, "개발 터미널").locator(".connection-grip").boundingBox();
+      const x = handle.x + 10;
+      await touch("touchStart", {x, y: handle.y + 15});
+      await touch("touchMove", {x, y: handle.y + 110});
+      await touch("touchEnd");
+      await first(pc, "개발 파일");
+      await first(mobile, "개발 파일");
+      await cdp.detach();
+    }
     assert.equal(await pc.locator(".project").first().isVisible(), false);
     assert.equal(await pc.evaluate(() => window.sockets.filter(s => !s.url.endsWith("/projects/ws")).length), 0);
     await screenshot(mobile, "saved-mobile");
-    console.log("shared server, duplicate, desktop/mobile push OK");
+    console.log("shared server, duplicate, drag reorder, keyboard and desktop/mobile push OK");
     await open(pc, "개발 터미널");
     await pc.locator(".xterm-rows").filter({hasText: /[$%#] /}).waitFor();
     await pc.keyboard.insertText("printf 'W-Term' > '한글 테스트.txt' && printf 'READY-%s' SSH");
@@ -113,6 +227,7 @@ async function pick(page, method) {
     assert.equal(pc.url(), hash);
     assert.equal(await pc.evaluate(() => window.sockets.filter(s => !s.url.endsWith("/projects/ws")).length), 2);
     await row(mobile, "서버 파일").waitFor();
+    await checkFileTabs(pc);
     await mobile.locator("#manage-servers").click();
     await action(mobile, "삭제");
     await mobile.locator("#editor-error").filter({hasText: /참조/}).waitFor();
@@ -204,6 +319,7 @@ async function pick(page, method) {
     await pc.keyboard.insertText('echo "RESTORED-$WT_VALUE"');
     await pc.keyboard.press("Enter");
     await screen.filter({hasText: "RESTORED-shell"}).waitFor();
+    await checkShellTabs(pc, mobile, id);
     // 실행 중인 셸의 ID라도 예전 대화 링크로는 연결을 가져오지 않는다.
     await mobile.goto(TEST_BASE + "/#" + id + "/codex");
     await mobile.reload();

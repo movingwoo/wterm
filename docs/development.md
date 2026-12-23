@@ -28,13 +28,18 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 | --- | --- |
 | `POST /api/login`, `POST /api/logout` | 비밀번호로 로그인하거나 현재 브라우저의 토큰을 폐기합니다. |
 | `GET /api/servers` | 서버 목록을 반환합니다. |
-| `GET /api/connections` | `servers`와 `connections` 배열을 담은 객체를 반환합니다. 각 연결의 `live`는 실행 여부를 나타냅니다. |
+| `GET /api/connections` | `servers`와 `connections` 배열을 반환합니다. 각 연결의 `live`는 실행 여부이며 실행 중인 셸이 있으면 `sessions`에 번호를 담습니다. |
 | `GET /api/projects` | 기존 프로젝트와 셸 실행 상태를 반환합니다. |
+| `GET /api/updates` | 현재 버전, 배포판 여부, 최근 확인 결과와 실행 중인 셸·파일 연결 수를 반환합니다. 외부 요청은 없습니다. |
+| `POST /api/updates/check` | 정식 배포판을 확인합니다. 자동 확인에는 `?auto=1`을 붙입니다. 설치는 로컬 명령으로만 실행합니다. |
 | `POST /api/servers`, `POST /api/connections` | 새 항목을 등록합니다. |
 | `/api/servers/{id}`, `/api/connections/{id}` | `PUT`으로 전체 항목을 수정하고 `DELETE`로 삭제합니다. |
-| `POST /api/session/end?project={id}` | 실행 중인 셸을 종료합니다. 저장한 연결은 유지합니다. |
+| `PUT /api/connections/{id}/order` | `{"before":"다른 연결 ID"}`로 해당 연결 바로 앞에 옮깁니다. `{"before":null}`은 맨 끝입니다. |
+| `POST /api/session/end?project={id}` | 기본 셸을 종료합니다. `&session=2`를 붙이면 2번 셸만 종료합니다. |
 | `WS /api/projects/ws` | 기존 프로젝트, 서버, 연결의 초기 목록과 이후 변경된 전체 목록을 보냅니다. |
-| `WS /ws/{id}` | 로컬 또는 SSH 셸에 다시 연결합니다. 실행 중인 셸이 없으면 시작합니다. |
+| `WS /ws/{id}` | 기본 셸(1번)에 다시 연결합니다. 기본 셸이 없으면 시작합니다. |
+| `WS /ws/{id}?session=new` | 저장한 로컬 셸 또는 SSH 연결에 새 셸을 추가합니다. 첫 `status`의 `session`이 서버에서 배정한 번호입니다. |
+| `WS /ws/{id}?session=2` | 실행 중인 2번 셸에만 연결합니다. 이미 끝났으면 4404로 닫습니다. |
 | `WS /api/sftp/ws?project={id}` | 파일 탭 하나의 SFTP 연결과 전송을 담당합니다. |
 
 `POST /api/connections`에서 새 서버와 연결을 함께 등록하는 요청 본문 예시입니다.
@@ -53,6 +58,11 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
   `start`는 허용하지 않습니다. 이름을 바꾸어도 ID는 유지됩니다.
 - 셸 연결과 종료에는 저장한 연결 ID 또는 기존 프로젝트 이름을 씁니다. 기본값은 `agent=shell`이며
   기존 `shell=1` 주소도 동작합니다. 터미널은 `mode=attach`만 지원합니다.
+- 추가 셸에는 연결별로 2부터 번호를 배정합니다. 기동 전에 SQLite의 `shell_counters`에
+  마지막 발급 번호를 저장합니다. 서버를 재시작해도 이미 발급한 번호를 재사용하지 않으며
+  번호 저장에 실패하면 셸을 열지 않습니다. 재접속과 주소 복원에는
+  해당 번호를 씁니다. 번호를 명시하면 1번도 실행 중일 때만 연결합니다. SFTP 탭은 브라우저에서
+  번호를 구분하며 각 탭이 자체 소켓을 사용합니다.
 - 터미널 입력과 크기 변경은 JSON 텍스트, PTY 출력은 바이너리, 상태와 종료 알림은 JSON 텍스트입니다.
   종료 코드 `4000`은 다른 클라이언트 접속, `4400`은 잘못된 방식이나 모드, `4401`은 인증 필요,
   `4404`는 알 수 없는 대상, `4408`은 유휴 종료, `4409`는 명시적 종료를 뜻합니다.
@@ -72,7 +82,7 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
 .venv/bin/python -m pytest
 .venv/bin/python -m py_compile server/*.py scripts/*.py
-(for file in install.sh start.sh stop.sh scripts/*.sh; do bash -n "$file" || exit 1; done)
+(for file in install.sh start.sh stop.sh update.sh scripts/*.sh; do bash -n "$file" || exit 1; done)
 (for file in static/app.js static/modules/*.js; do node --check "$file" || exit 1; done)
 git diff --check
 ```
@@ -81,6 +91,8 @@ git diff --check
 
 저장소 루트의 [VERSION](../VERSION)에 `2.0.0`처럼 접두사 없이 버전을 적습니다.
 새 서버 모듈이나 정적 파일을 추가하면 [배포 목록](../scripts/package_release.py)도 갱신하세요.
+배포판마다 생성되는 `RELEASE.json`에 배포 파일별 SHA-256을 기록합니다.
+최상위 파일을 추가할 때는 [업데이터](../scripts/update.py)의 허용 경로도 확인하세요.
 
 ```bash
 .venv/bin/python scripts/package_release.py
@@ -95,6 +107,7 @@ WTERM_RELEASE_DIR=dist .venv/bin/python -m pytest tests/check_install.py
 설치 검사는 기본 pytest 실행에 포함되지 않습니다. [설치 검사](../tests/check_install.py)는 두 체크섬을
 확인하고 현재 운영체제의 압축 파일과 저장소 사본에서 각각 `uv`로 가상환경을 만듭니다.
 가상 터미널에서 비밀번호를 입력한 뒤 로그인, 재설치 시 설정 보존, 비밀번호 변경 후 로그인을 확인합니다.
+감시자가 없는 환경에서는 임시 설치본을 기동해 버전 교체, HTTP 응답과 백업 복구도 검사합니다.
 CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_RELEASE_DIR`에 두 압축 파일과
 `SHA256SUMS`가 있는 폴더를 지정하세요. 이 변수를 생략하면 임시 폴더에 압축 파일을 새로 만듭니다.
 
@@ -105,8 +118,9 @@ CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_R
 
 ## 브라우저 검사
 
-기본 검사 환경에 npm으로 Playwright를 추가합니다. 저장한 연결, 한글 입력, 파일 전송,
-인증 만료를 Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하려면
+기본 검사 환경에 npm으로 Playwright를 추가합니다. 저장한 연결과 순서 변경, 한글 입력,
+전체 화면 터미널 복사와 붙여넣기, 파일 전송, 업데이트 알림과 인증 만료를
+Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하려면
 해당 엔진을 실행할 때 `BROWSER_PATH`에 경로를 지정하세요.
 
 ```bash

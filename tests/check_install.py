@@ -1,9 +1,12 @@
 """uv로 새 환경을 만드는 설치 검사. python -m pytest tests/check_install.py로 실행한다."""
 import errno
+import hashlib
 import json
 import os
 import select
 import shutil
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -159,3 +162,145 @@ def test_concurrent_config_change_is_preserved(tmp_path, monkeypatch, original):
         setup_password.save_config({}, original)
     assert path.read_bytes() == b'{"port": 9999}'
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.parametrize("failure", ["install", "replace"])
+def test_recover_interrupted_update(tmp_path, failure):
+    """실제 설치본 교체 도중 테스트 자식만 종료한다. 설치본의 Python 없이 복구한다."""
+    from scripts import update
+
+    root = extract_release(tmp_path)
+    source = tmp_path / "new"
+    shutil.copytree(root, source)
+    manifest = json.loads((source / update.MANIFEST).read_bytes())
+    for name, data in (("VERSION", b"999.0.0"), ("server/extra.py", b"")):
+        (source / name).write_bytes(data)
+        manifest[name] = hashlib.sha256(data).hexdigest()
+    (source / update.MANIFEST).write_text(json.dumps(manifest))
+    (root / "projects.json").write_text("{}")
+    (root / "projects.json").chmod(0o600)
+    install(root, answers=[])
+    backups = root / "data/updates"
+    backups.mkdir(parents=True)
+    with sqlite3.connect(root / update.DB) as db:
+        db.execute("CREATE TABLE marker(value)")
+        db.execute("INSERT INTO marker VALUES ('original')")
+    interrupt = """
+import os, signal, sys
+from pathlib import Path
+from scripts import update
+original = update.replace_file
+def replace(source, target):
+    original(source, target)
+    if target.name == "VERSION":
+        os.kill(os.getpid(), signal.SIGKILL)
+def install(*args):
+    os.kill(os.getpid(), signal.SIGTERM)
+if sys.argv[1] == "replace":
+    update.replace_file = replace
+else:
+    update.run = install
+root = Path.cwd()
+update.apply(root, root.parent / "new", root / "data/updates", yes=True)
+"""
+    child = subprocess.run([root / ".venv/bin/python", "-c", interrupt, failure], cwd=root,
+                           stdin=subprocess.DEVNULL, timeout=30)
+    assert child.returncode == -(signal.SIGKILL if failure == "replace" else signal.SIGTERM)
+    backup, = backups.glob("backup-*")
+    assert not (root / ".venv").exists()
+    assert (backups / "pending").is_file()
+    (root / "projects.json").write_text('{"port":9999}')
+    (root / update.DB).unlink()
+    (root / "server/updates.py").unlink()
+    if failure == "install":
+        assert (root / "server/extra.py").exists()
+        command = [root / "update.sh", "--rollback", backup.name]
+    else:
+        (root / "update.sh").unlink()
+        command = [backup / "update.sh", "--recover"]
+    subprocess.run(command, cwd=tmp_path, check=True, input=b"n\n", timeout=30)
+    assert (backups / "pending").exists() and not (root / ".venv").exists()
+    subprocess.run([*command, "--yes"], cwd=tmp_path, check=True, timeout=60)
+    assert not (backups / "pending").exists()
+    assert update.inventory(root) == update.inventory(backup)
+    assert not (root / "server/extra.py").exists()
+    assert (root / "projects.json").read_text() == "{}"
+    assert update.running_pid(root) is None
+    assert (backup / ".venv/bin/python").is_file()
+    subprocess.run([root / ".venv/bin/python", "-c", "import server.main"],
+                   cwd=root, check=True, timeout=10)
+    with sqlite3.connect(root / update.DB) as db:
+        assert db.execute("SELECT value FROM marker").fetchone() == ("original",)
+
+
+def test_update_restart_and_restore(tmp_path, monkeypatch):
+    """임시 설치 경로에서 실제 stop.sh, install.sh, start.sh, --rollback을 확인한다."""
+    import httpx
+    from websockets.sync.client import connect
+    from test_ws import end_shell, status_message
+    from scripts import update
+    from server import updates
+
+    # 다른 설치 폴더의 시스템 서비스는 이 테스트에서 절대로 기동하지 않는다.
+    if Path("/Library/LaunchDaemons/com.wterm.server.plist").exists() or (
+        shutil.which("systemctl") and subprocess.run(
+            ["systemctl", "cat", "wterm.service"], capture_output=True,
+        ).returncode == 0
+    ):
+        pytest.skip("W-Term 감시자가 없는 환경에서만 직접 기동한다.")
+    root = extract_release(tmp_path)
+    port = free_port()
+    config = json.dumps({"port": port, "host": "127.0.0.1"}).encode()
+    (root / "projects.json").write_bytes(config)
+    (root / "projects.json").chmod(0o600)
+    previous = "0.0.1"
+    (root / "VERSION").write_text(previous)
+    manifest = json.loads((root / "RELEASE.json").read_bytes())
+    manifest["VERSION"] = hashlib.sha256(previous.encode()).hexdigest()
+    (root / "RELEASE.json").write_text(json.dumps(manifest))
+    install(root, answers=[])
+
+    dist = Path(os.environ.get("WTERM_RELEASE_DIR", tmp_path / "dist")).resolve()
+    version = package_release.version()
+    release = {"version": version, "assets": {p.name: None for p in dist.iterdir()}}
+    monkeypatch.setattr(update, "ROOT", root)
+    monkeypatch.setattr(updates, "CURRENT", previous)
+    monkeypatch.setattr(updates, "latest_release", lambda: release)
+    monkeypatch.setattr(updates, "download", lambda url, *_a, **_kw: (dist / Path(url).name).read_bytes())
+    monkeypatch.setattr(sys, "argv", ["update.sh", "--yes"])
+    origin = f"http://127.0.0.1:{port}"
+    with httpx.Client(base_url=origin, headers={"Origin": origin}, trust_env=False) as client:
+        try:
+            update.start(root)
+            old_pid = update.running_pid(root)
+            item = {"name": "테스트", "method": "shell"}
+            connection = client.post("/api/connections", json=item).raise_for_status().json()
+            update.main()
+            assert update.running_pid(root) != old_pid
+            assert client.get("/api/updates").json()["current"] == version
+            assert client.get("/api/connections").json()["connections"][0]["name"] == "테스트"
+            backup, = (root / "data/updates").glob("backup-*")
+            assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+            client.post("/api/connections", json=dict(item, name="두 번째")).raise_for_status()
+            # 백업에 없던 셸 번호를 발급해 둔다. 복구 후에도 이 주소는 재사용할 수 없다.
+            shell = origin.replace("http:", "ws:") + "/ws/" + connection["id"] + "?session=new"
+
+            def check_number(expected):
+                with connect(shell, origin=origin, open_timeout=10) as ws:
+                    status_message(ws)
+                    rows = client.get("/api/connections").json()["connections"]
+                    row = next(row for row in rows if row["id"] == connection["id"])
+                    assert row["sessions"] == [expected]
+                    end_shell(ws)
+
+            check_number(2)
+            subprocess.run([root / "update.sh", "--rollback", backup.name, "--yes"],
+                           cwd=tmp_path, timeout=75, check=True)
+            assert client.get("/api/updates").json()["current"] == previous
+            assert len(client.get("/api/connections").json()["connections"]) == 1
+            assert (root / "projects.json").read_bytes() == config
+            check_number(3)
+        finally:
+            pid = update.running_pid(root)
+            if pid:
+                update.stop(root, pid)
