@@ -1,9 +1,12 @@
 """uv로 새 환경을 만드는 설치 검사. python -m pytest tests/check_install.py로 실행한다."""
 import errno
+import hashlib
 import json
 import os
 import select
 import shutil
+import signal
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -161,9 +164,77 @@ def test_concurrent_config_change_is_preserved(tmp_path, monkeypatch, original):
     assert list(tmp_path.iterdir()) == [path]
 
 
+@pytest.mark.parametrize("failure", ["install", "replace"])
+def test_recover_interrupted_update(tmp_path, failure):
+    """실제 설치본 교체 도중 테스트 자식만 종료한다. 설치본의 Python 없이 복구한다."""
+    from scripts import update
+
+    root = extract_release(tmp_path)
+    source = tmp_path / "new"
+    shutil.copytree(root, source)
+    manifest = json.loads((source / update.MANIFEST).read_bytes())
+    for name, data in (("VERSION", b"999.0.0"), ("server/extra.py", b"")):
+        (source / name).write_bytes(data)
+        manifest[name] = hashlib.sha256(data).hexdigest()
+    (source / update.MANIFEST).write_text(json.dumps(manifest))
+    (root / "projects.json").write_text("{}")
+    (root / "projects.json").chmod(0o600)
+    install(root, answers=[])
+    backups = root / "data/updates"
+    backups.mkdir(parents=True)
+    with sqlite3.connect(root / update.DB) as db:
+        db.execute("CREATE TABLE marker(value)")
+        db.execute("INSERT INTO marker VALUES ('original')")
+    interrupt = """
+import os, signal, sys
+from pathlib import Path
+from scripts import update
+original = update.replace_file
+def replace(source, target):
+    original(source, target)
+    if target.name == "VERSION":
+        os.kill(os.getpid(), signal.SIGKILL)
+def install(*args):
+    os.kill(os.getpid(), signal.SIGTERM)
+if sys.argv[1] == "replace":
+    update.replace_file = replace
+else:
+    update.run = install
+root = Path.cwd()
+update.apply(root, root.parent / "new", root / "data/updates", yes=True)
+"""
+    child = subprocess.run([root / ".venv/bin/python", "-c", interrupt, failure], cwd=root,
+                           stdin=subprocess.DEVNULL, timeout=30)
+    assert child.returncode == -(signal.SIGKILL if failure == "replace" else signal.SIGTERM)
+    backup, = backups.glob("backup-*")
+    assert not (root / ".venv").exists()
+    assert (backups / "pending").is_file()
+    (root / "projects.json").write_text('{"port":9999}')
+    (root / update.DB).unlink()
+    (root / "server/updates.py").unlink()
+    if failure == "install":
+        assert (root / "server/extra.py").exists()
+        command = [root / "update.sh", "--rollback", backup.name]
+    else:
+        (root / "update.sh").unlink()
+        command = [backup / "update.sh", "--recover"]
+    subprocess.run(command, cwd=tmp_path, check=True, input=b"n\n", timeout=30)
+    assert (backups / "pending").exists() and not (root / ".venv").exists()
+    subprocess.run([*command, "--yes"], cwd=tmp_path, check=True, timeout=60)
+    assert not (backups / "pending").exists()
+    assert update.inventory(root) == update.inventory(backup)
+    assert not (root / "server/extra.py").exists()
+    assert (root / "projects.json").read_text() == "{}"
+    assert update.running_pid(root) is None
+    assert (backup / ".venv/bin/python").is_file()
+    subprocess.run([root / ".venv/bin/python", "-c", "import server.main"],
+                   cwd=root, check=True, timeout=10)
+    with sqlite3.connect(root / update.DB) as db:
+        assert db.execute("SELECT value FROM marker").fetchone() == ("original",)
+
+
 def test_update_restart_and_restore(tmp_path, monkeypatch):
     """임시 설치 경로에서 실제 stop.sh, install.sh, start.sh, --rollback을 확인한다."""
-    import hashlib
     import httpx
     from scripts import update
     from server import updates

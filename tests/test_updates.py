@@ -225,6 +225,45 @@ def test_restore_rechecks_backup_before_touching_current_data(installed):
     assert (root / "projects.json").read_text() == '{"port":9999}'
 
 
+def test_recovery_after_record_before_venv_move(installed, monkeypatch):
+    root, source, backups = installed
+    backup = backups / "backup-old"
+    backup.mkdir()
+    update.backup_files(root, backup, update.inventory(root))
+    update.record_pending(backup, source, set(), True)
+    with pytest.raises(UpdateError, match="복구 기록"):
+        update.recover(root, rollback="backup-other", yes=True)
+    assert (backups / "pending").exists()
+    calls = []
+    monkeypatch.setattr(update, "preflight_restart", lambda *_: None)
+    monkeypatch.setattr(update, "start", calls.append)
+    update.recover(root, yes=True)
+    assert calls == [root]
+    assert not (backups / "pending").exists()
+    assert (root / ".venv/bin/python").read_text() == "old"
+
+
+def test_failed_recovery_can_retry_from_same_backup(installed, monkeypatch):
+    root, _, backups = installed
+
+    def fail_install(*args):
+        raise OSError("install")
+
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(update, "run", fail_install)
+    with monkeypatch.context() as attempt:
+        attempt.setattr(update, "restore_data", interrupted)
+        with pytest.raises(UpdateError, match="자동 복구 실패"):
+            update.apply(*installed, yes=True)
+    assert (backups / "pending").exists()
+    update.recover(root, yes=True)
+    assert not (backups / "pending").exists()
+    assert (root / "VERSION").read_text().strip() == updates.CURRENT
+    assert (root / ".venv/bin/python").read_text() == "old"
+
+
 @pytest.mark.parametrize("failure", ["install", "startup"])
 def test_failed_update_rolls_back_code_venv_db_and_restart(installed, monkeypatch, failure):
     root, _, _ = installed

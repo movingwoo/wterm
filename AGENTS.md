@@ -32,6 +32,7 @@ This file contains the detailed architecture, protocol, operational assumptions,
   license text are recorded in `THIRD_PARTY_NOTICES.md`.
 - `scripts/install-launchd.sh` and `scripts/install-systemd.sh` install the W-Term service at boot on macOS and Linux respectively. Keep their service lifecycle behaviour equivalent. Both manage only W-Term.
 - `server/updates.py` checks public releases off the event loop after an authenticated, Origin-checked request. Keep network I/O out of snapshots. Only the local `update.sh` and `scripts/update.py` install or restore a packaged release. Keep `RELEASE.json`, the package allowlist and updater checks in sync. Never test installation against the working tree or the running deployment.
+- Verify `BACKUP.json` before rollback and only remove an existing connection DB when the backup explicitly records its absence. Publish `data/updates/pending` before moving the original environment. Keep the backup executable independently until recovery and any required health check have succeeded.
 - `tests/` contains the pytest smoke suite. `conftest.py` owns the isolated repo copy used by each test server.
 - [Documentation index](docs/README.md) covers setup, usage, operations, development, and verification records.
 - [Release checklist](docs/release-checklist.md) covers deployment and the manual browser release gate for UI changes, including rendering and input behaviours that pytest cannot see.

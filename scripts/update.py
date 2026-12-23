@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DB = "data/connections.sqlite3"
 MANIFEST = "RELEASE.json"
 BACKUP_MANIFEST = "BACKUP.json"
+BACKUP_NAME = re.compile(r"backup-[a-z0-9_]+")
 ROOT_FILES = {"VERSION", "LICENSE", "THIRD_PARTY_NOTICES.md", "README.md", "CHANGELOG.md",
               "install.sh", "start.sh", "stop.sh", "update.sh", "requirements.txt",
               "projects.example.json"}
@@ -302,6 +303,75 @@ def restore_data(root, backup):
         db.unlink(missing_ok=True)
 
 
+def record_pending(backup, source, added, restart):
+    # 첫 줄은 Python을 실행하기 전 update.sh에서도 읽는다. 이 파일을 게시한
+    # 뒤에만 설치본을 건드리고, 기동 검사 또는 복구가 끝난 뒤에만 지운다.
+    plan = {"restart": restart, "added": {name: file_digest(source / name) for name in added}}
+    with tempfile.NamedTemporaryFile(mode="w", dir=backup.parent, delete=False) as temp:
+        temp.write(backup.name + "\n" + json.dumps(plan))
+        temp.flush()
+        os.fsync(temp.fileno())
+    Path(temp.name).replace(backup.parent / "pending")
+
+
+def recover(root, *, automatic=False, rollback=None, yes=False):
+    backups = root / "data/updates"
+    pending = checked_path(backups, "pending")
+    name, payload = pending.read_text("ascii").split("\n", 1)
+    plan = json.loads(payload)
+    backup = backups / name
+    if (not BACKUP_NAME.fullmatch(name) or backup.resolve() != backup
+            or (rollback and name != rollback) or not isinstance(plan, dict)
+            or not isinstance(plan.get("restart"), bool) or not isinstance(plan.get("added"), dict)):
+        raise UpdateError("중단된 작업의 백업과 복구 기록을 확인하세요.")
+    old = inventory(backup)
+    verify_backup(backup)
+    added = plan["added"]
+    for item, digest in added.items():
+        if item in old or not allowed(item):
+            raise UpdateError("복구할 파일 목록을 확인하세요.")
+        path = checked_path(root, item)
+        if path.exists() and file_digest(path) != digest:
+            raise UpdateError(f"업데이트 후 변경된 파일이 있습니다. {item}")
+    env = backup / ".venv"
+    if env.is_symlink() or (root / ".venv").is_symlink():
+        raise UpdateError("가상환경 경로를 확인하세요.")
+    if env.exists():
+        if not (env / "bin/python").is_file():
+            raise UpdateError("백업 가상환경을 확인하세요.")
+    elif (not (root / ".venv/bin/python").is_file() or inventory(root) != old
+          or file_digest(root / MANIFEST) != file_digest(backup / MANIFEST)):
+        # 기록 게시 직후, 가상환경 이동 직전에 중단됐다면 원본이 그대로 있다.
+        raise UpdateError("복구할 가상환경이 없습니다.")
+    active = running_pid(root)
+    if not automatic:
+        if plan["restart"] or active:
+            preflight_restart(root, active)
+        print(f"중단된 작업을 {name} 시점으로 복구합니다. 이후 변경한 설정과 연결은 사라집니다.")
+        if active:
+            print("서버를 중지하면 모든 기기의 셸과 파일 전송이 종료됩니다.")
+        if not yes and input("복구할까요? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("취소했습니다.")
+            return
+    if active:
+        stop(root, active)
+    if env.exists():
+        # 복구 자체가 중단되어도 같은 백업으로 재시도할 수 있게 원본을 보존한다.
+        with tempfile.TemporaryDirectory(dir=backups) as tmp:
+            restored = Path(tmp) / "restored"
+            shutil.copytree(env, restored, symlinks=True)
+            if (root / ".venv").exists():
+                (root / ".venv").rename(Path(tmp) / "failed")
+            restored.rename(root / ".venv")
+        replace_files(root, backup, old | set(added), old)
+        restore_data(root, backup)
+        inventory(root)
+    if plan["restart"]:
+        start(root)
+    pending.unlink()
+    print("이전 설치와 실행 상태를 복구했습니다.")
+
+
 def apply(root, source, backups, *, rollback=False, yes=False):
     old = inventory(root)
     new = inventory(source)
@@ -344,6 +414,7 @@ def apply(root, source, backups, *, rollback=False, yes=False):
         backup_files(root, backup, old)
         if running_pid(root):
             raise UpdateError("다른 서버가 시작되어 설치를 중지합니다.")
+        record_pending(backup, source, new - old, bool(pid))
         (root / ".venv").rename(backup / ".venv")
         replace_files(root, source, old, new)
         if rollback:
@@ -356,22 +427,16 @@ def apply(root, source, backups, *, rollback=False, yes=False):
             "import asyncio; from server.main import catalog; asyncio.run(catalog.load())")
         if pid:
             start(root)
+        (backups / "pending").unlink()
     except (Exception, KeyboardInterrupt) as exc:
         print("교체에 실패했습니다. 이전 설치를 복구합니다.", file=sys.stderr)
         try:
-            if (backup / ".venv").exists():
-                active = running_pid(root)
-                if active:
-                    stop(root, active)
-                if (root / ".venv").exists():
-                    (root / ".venv").rename(backup / "failed-venv")
-                (backup / ".venv").rename(root / ".venv")
-                replace_files(root, backup, new, old)
-                restore_data(root, backup)
-            if pid and not running_pid(root):
+            if (backups / "pending").exists():
+                recover(root, automatic=True, rollback=backup.name)
+            elif pid and not running_pid(root):
                 start(root)
         except (Exception, KeyboardInterrupt) as recovery:
-            raise UpdateError(f"자동 복구 실패. 서비스 상태와 백업을 확인하세요. {backup}") from recovery
+            raise UpdateError(f"자동 복구 실패. 서비스 상태와 백업을 확인한 뒤 ./update.sh --recover 로 재시도하세요. {backup}") from recovery
         raise UpdateError("교체 실패. 이전 버전과 실행 상태를 유지했습니다.") from exc
     print(f"완료했습니다. 이전 버전 복구 명령은 ./update.sh --rollback {backup.name} 입니다.")
 
@@ -381,12 +446,23 @@ def main():
     operation = parser.add_mutually_exclusive_group()
     operation.add_argument("--check", action="store_true", help="버전만 확인")
     operation.add_argument("--rollback", metavar="backup-NAME", help="지정한 백업으로 복구")
+    operation.add_argument("--recover", action="store_true", help="중단된 업데이트의 이전 설치 복구")
     parser.add_argument("--yes", action="store_true", help="서버 중지와 파일 교체 동의")
     args = parser.parse_args()
     if os.geteuid() == 0:
         raise UpdateError("일반 사용자로 실행하세요.")
-    print(f"현재 v{updates.CURRENT}")
-    if not args.rollback:
+    # 백업의 update.sh를 직접 실행해도 설치 경로는 해당 백업의 상위 폴더로 고정한다.
+    from_backup = (BACKUP_NAME.fullmatch(ROOT.name) and ROOT.parent.name == "updates"
+                   and ROOT.parent.parent.name == "data")
+    root = ROOT.parents[2] if from_backup else ROOT
+    backups = root / "data/updates"
+    if backups.resolve() != backups:
+        raise UpdateError("백업 경로를 확인하세요.")
+    pending = checked_path(backups, "pending")
+    if not args.recover and not args.rollback:
+        if pending.exists() or from_backup:
+            raise UpdateError("중단된 업데이트가 있는지 확인하고 ./update.sh --recover 를 실행하세요.")
+        print(f"현재 v{updates.CURRENT}")
         release = updates.latest_release()
         latest = release["version"]
         print(f"최신 정식판 v{latest}")
@@ -396,28 +472,37 @@ def main():
         if args.check:
             print("업데이트할 수 있습니다.")
             return
-    inventory(ROOT)
-    backups = ROOT / "data/updates"
-    if backups.resolve() != backups or (ROOT / ".git").exists():
+    if (root / ".git").exists():
         raise UpdateError("배포판을 설치한 폴더에서 실행하세요.")
+    if not pending.exists() and (args.recover or from_backup):
+        raise UpdateError("중단된 업데이트가 없습니다.")
     backups.mkdir(mode=0o700, parents=True, exist_ok=True)
     with checked_path(backups, "update.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise UpdateError("다른 업데이트가 진행 중입니다.") from None
-        if args.rollback:
-            if not re.fullmatch(r"backup-[a-z0-9_]+", args.rollback):
+        if pending.exists():
+            if from_backup and pending.read_text("ascii").partition("\n")[0] != ROOT.name:
+                raise UpdateError("중단된 작업과 다른 백업입니다.")
+            if not (args.recover or args.rollback):
+                raise UpdateError("중단된 업데이트가 있습니다. ./update.sh --recover 를 실행하세요.")
+            recover(root, rollback=args.rollback, yes=args.yes)
+        elif args.recover or from_backup:
+            raise UpdateError("중단된 업데이트가 없습니다.")
+        elif args.rollback:
+            if not BACKUP_NAME.fullmatch(args.rollback):
                 raise UpdateError("백업 폴더 이름을 확인하세요.")
             source = backups / args.rollback
             if source.resolve() != source:
                 raise UpdateError("백업 폴더를 확인하세요.")
-            apply(ROOT, source, backups, rollback=True, yes=args.yes)
+            apply(root, source, backups, rollback=True, yes=args.yes)
         else:
+            inventory(root)
             folder, data = artifact(release, os.uname().sysname)
             with tempfile.TemporaryDirectory(dir=backups) as staging:
                 unpack(folder, data, Path(staging), latest)
-                apply(ROOT, Path(staging), backups, yes=args.yes)
+                apply(root, Path(staging), backups, yes=args.yes)
 
 
 if __name__ == "__main__":
