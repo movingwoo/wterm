@@ -237,7 +237,11 @@ def _is_loopback_host(host: str) -> bool:
 
 
 def load_config() -> Config:
-    raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+    return parse_config(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+
+
+def parse_config(raw: object) -> Config:
+    """서버 기동과 설치 시 같은 규칙으로 설정을 검증한다."""
     if not isinstance(raw, dict):
         raise ValueError("projects.json 최상위 값은 객체여야 함")
 

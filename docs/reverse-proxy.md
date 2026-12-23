@@ -44,8 +44,8 @@ reverse_proxy unix//srv/wterm/run/wterm.sock
 
 ## 기존 자체 HTTPS에서 전환
 
-**새 버전으로 재시작하기 전에** 아래 절차를 확인하세요. 기존 `tls_certfile` 또는
-`tls_keyfile` 항목이 하나라도 남아 있으면 W-Term은 평문으로 전환하지 않고 기동을 중단합니다.
+**새 버전의 `./install.sh`를 실행하기 전에** 다음 순서로 전환합니다.
+기존 `tls_certfile` 또는 `tls_keyfile` 항목이 하나라도 남으면 설치 스크립트와 서버 모두 설정을 거부합니다.
 
 1. 기존 도메인과 인증서를 담당할 웹서버를 준비합니다. 기존 W-Term과 같은 주소·포트를 쓴다면
    두 프로세스가 동시에 점유하지 않도록 전환 시점을 정하세요.
@@ -54,10 +54,11 @@ reverse_proxy unix//srv/wterm/run/wterm.sock
 3. 이전 설치가 만든 macOS `com.wterm.certrenew` 또는 Linux `wterm-certrenew.timer`와
    `wterm-certrenew.service`의 사용 여부를 확인합니다. 다른 도메인의 갱신도 맡고 있다면 먼저 대체 일정을
    마련하세요. 사용이 끝난 작업은 운영체제에서 별도로 해제합니다. 새 설치 스크립트는 이 작업들을 변경하지 않습니다.
-4. 셸 작업과 파일 전송을 마치고 `./stop.sh`로 W-Term을 중지합니다. `projects.json`에서
-   두 인증서 항목을 삭제하고 `host`를 `127.0.0.1`로 바꾸거나 `uds`를 지정합니다.
-   `password_hash`는 유지하고 `allow_insecure_tcp`는 기본값 `false`로 둡니다.
-5. [실행 방식에 맞게 시작](operations.md#시작과-종료)하고 웹서버에서 프록시 설정을 적용합니다.
+4. [기존 설치 업데이트](operations.md#기존-설치-업데이트) 절차에 따라 서버를 중지하고 설정을 백업합니다.
+   새 버전에서 사용할 `projects.json`에서 두 인증서 항목을 삭제하고 `host`를 `127.0.0.1`로 바꾸거나
+   `uds`를 지정합니다. `password_hash`는 유지하고 `allow_insecure_tcp`는 기본값 `false`로 둡니다.
+5. 웹서버의 전달 대상과 W-Term의 새 포트 또는 소켓 경로가 일치하는지 확인하세요.
+   설치를 마치고 새 서버를 시작한 뒤 웹서버에 프록시 설정을 적용합니다.
 
 ## 연결 확인
 

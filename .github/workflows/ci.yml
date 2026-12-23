@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   lint:
-    name: 정적 점검
+    name: 정적 점검과 배포 파일 생성
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -28,12 +28,12 @@ jobs:
           python-version: "3.13"
 
       - name: 파이썬 문법
-        run: python -m py_compile server/*.py
+        run: python -m py_compile server/*.py scripts/*.py
 
       - name: 셸 스크립트 문법
         # bash -n은 파일 하나만 읽는다. 나머지는 위치 인자가 되어 조용히 넘어간다.
         run: |
-          for f in start.sh stop.sh scripts/*.sh; do
+          for f in install.sh start.sh stop.sh scripts/*.sh; do
             echo "-- $f"
             bash -n "$f"
           done
@@ -46,8 +46,13 @@ jobs:
       # 연결 DB를 복사하거나 git add -f로 추가한 경우도 저장소의 규칙으로 검사한다.
       - name: 운영 설정, SSH 키, 연결 DB와 로컬 산출물 점검
         run: |
-          for path in projects.json projects.local.json projects.json.bak key.pem host.key \
-                      .ssh/id_ed25519 .env data/connections.sqlite3 backup/connections.sqlite3-wal; do
+          version="$(cat VERSION)"
+          for path in projects.json projects.local.json projects.json.bak .projects.json.swo key.pem host.key \
+                      .ssh/id_ed25519 .env playwright/.auth/state.json .auth/state.json \
+                      data/connections.sqlite3 backup/connections.sqlite3-wal \
+                      dist/SHA256SUMS release-files/SHA256SUMS wterm-installers/SHA256SUMS \
+                      wterm-installers.zip SHA256SUMS "wterm-$version-linux.tar.gz" "wterm-$version-macos.zip" \
+                      "wterm-$version-linux/install.sh" "wterm-$version-macos/install.sh"; do
             git check-ignore --no-index --quiet -- "$path" || {
               echo "제외 규칙이 누락됐습니다. $path" >&2
               exit 1
@@ -63,8 +68,21 @@ jobs:
       - name: 공백 오류
         run: git diff --check "$(git hash-object -t tree /dev/null)" HEAD
 
+      - name: Linux와 macOS 설치 파일 생성
+        run: python scripts/package_release.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wterm-installers
+          path: |
+            dist/wterm-*-linux.tar.gz
+            dist/wterm-*-macos.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+
   test:
     name: 스모크 (${{ matrix.os }} / py${{ matrix.python }})
+    needs: lint
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -91,6 +109,18 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt -r requirements-dev.txt
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: wterm-installers
+          path: dist
+
+      - name: 배포 파일 및 저장소에서 신규 설치와 로그인 비밀번호 변경
+        env:
+          WTERM_RELEASE_DIR: dist
+        run: |
+          python -m pip install uv
+          python -m pytest -v tests/check_install.py --basetemp="${{ runner.temp }}/install"
+
       # 테스트는 저장소 사본에서 서버를 실제 프로세스로 띄운다. basetemp를
       # 워크스페이스 밖에 두어야 사본이 자기 자신을 다시 복사하지 않는다.
       - name: 스모크 테스트
@@ -111,12 +141,26 @@ jobs:
   # 미만의 `append:` 폴백(러너는 최신이다). 배포판도 우분투 하나뿐이다.
   systemd:
     name: systemd 유닛 실기 (ubuntu)
+    needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: wterm install
     env:
       WTERM_PORT: "8899"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: wterm-installers
+          path: dist
+
+      - name: 공백이 있는 경로에 Linux 설치 파일 압축 해제
+        working-directory: dist
+        run: |
+          sha256sum -c SHA256SUMS
+          mkdir "../wterm install"
+          tar -xzf wterm-*-linux.tar.gz --strip-components=1 -C "../wterm install"
 
       - uses: actions/setup-python@v5
         with:

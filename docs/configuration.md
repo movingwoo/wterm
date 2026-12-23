@@ -2,7 +2,7 @@
 
 [전체 문서](README.md) · [처음 설치](../README.md#설치) · [운영 명령](operations.md)
 
-저장소 루트의 `projects.json`에서 W-Term 자체의 접속 주소, 로그인, 셸 유지 시간을 설정합니다.
+설치 폴더의 `projects.json`에서 W-Term 자체의 접속 주소, 로그인, 셸 유지 시간을 설정합니다.
 SSH·SFTP 서버와 연결은 [브라우저에서 추가](connections.md)합니다. 저장한 연결은
 `data/connections.sqlite3`에 있으므로 `projects.json`에 다시 적을 필요가 없습니다.
 
@@ -11,23 +11,22 @@ SSH·SFTP 서버와 연결은 [브라우저에서 추가](connections.md)합니�
 [처음 설치](../README.md#설치)할 때 만든 로그인 비밀번호는 W-Term 접속에 사용합니다.
 아이디 입력은 없습니다. 원격 SSH·SFTP 비밀번호와는 별개입니다.
 
-1. W-Term을 실행하는 계정으로 저장소 루트에서 아래 명령을 실행합니다.
-2. 출력된 `$argon2id$`로 시작하는 문자열 전체를 `projects.json`의 `password_hash` 값으로 넣습니다.
-   JSON 문자열의 큰따옴표는 유지합니다. 해시도 비공개로 관리하세요.
-3. `chmod 600 projects.json`으로 파일 권한을 제한한 뒤 [서버를 재시작](operations.md#시작과-종료)합니다.
-   열린 셸과 파일 전송이 종료되고 모든 기기에서 다시 로그인해야 합니다.
+기존 `projects.json`에서 `password_hash`가 없거나 `null`이면 `./install.sh`를 다시 실행해도
+로그인이 꺼진 상태로 유지됩니다. 로그인을 켜거나 비밀번호를 변경하려면 W-Term을 실행하는
+계정으로 설치 폴더에서 아래 명령을 실행하고 새 비밀번호를 두 번 입력하세요.
 
 ```bash
-.venv/bin/python - <<'PY'
-from getpass import getpass
-from argon2 import PasswordHasher
-
-password = getpass("새 비밀번호: ")
-if not password or password != getpass("한 번 더 입력: "):
-    raise SystemExit("비밀번호가 비어 있거나 일치하지 않습니다. 다시 설정하세요.")
-print(PasswordHasher().hash(password))
-PY
+./install.sh --set-password
 ```
+
+이 명령은 설치된 가상환경을 사용합니다. 기존 `projects.json`이 있으면 일반 파일인지,
+설정이 유효한지 먼저 확인합니다. 심볼릭 링크는 지원하지 않습니다.
+`password_hash`만 변경하고 파일 권한을 `600`으로 설정합니다.
+입력 중 Ctrl+C로 취소하면 기존 파일은 그대로 유지됩니다.
+
+**실행 중인 서버에서는 [재시작](operations.md#시작과-종료) 후에 반영됩니다.**
+재시작하면 열린 셸과 파일 전송이 종료되고 모든 기기에서 다시 로그인해야 합니다.
+먼저 작업을 저장하고 전송을 마치세요.
 
 ## 서버 설정
 
@@ -66,6 +65,9 @@ HTTPS와 WSS는 [앞단 웹서버](reverse-proxy.md)에서 처리합니다.
 
 이미 `projects`를 사용한다면 사이드바의 **기존 프로젝트**에서 그대로 열 수 있습니다.
 설정 파일의 항목이 저장한 연결로 자동 복사되지는 않습니다.
+2.0.0부터 Claude·Codex는 해당 프로젝트의 셸에서 `claude`나 `codex`를 직접 실행하세요.
+예전 대화 링크로는 셸이 열리지 않습니다.
+
 [projects.example.json](../projects.example.json)은 로컬·원격 항목의 형식을 보여 주는 예시입니다.
 샘플 경로와 호스트를 포함하며 로그인이 꺼져 있으므로 운영 설정에 덮어쓰지 마세요.
 
@@ -74,5 +76,5 @@ HTTPS와 WSS는 [앞단 웹서버](reverse-proxy.md)에서 처리합니다.
 - `ssh`에 `user@host` 또는 SSH 별칭을 지정하면 원격 프로젝트입니다. `path`는 원격 경로입니다.
 - `env`에는 셸에 전달할 환경변수를 문자열로 지정합니다. 예를 들어 `{"LANG": "en_US.UTF-8"}`입니다.
   변수명은 POSIX 형식을 따르고 `TERM`은 W-Term이 지정합니다.
-- 이전 설정의 `args`는 형식만 검증합니다. `args`와 `env`는 목록 응답과 감사 로그에 포함되지 않지만
+- 이전 설정의 `args`는 형식만 검증하고 셸에 전달하지 않습니다. `args`와 `env`는 목록 응답과 감사 로그에 포함되지 않지만
   설정 파일에는 평문으로 남습니다.

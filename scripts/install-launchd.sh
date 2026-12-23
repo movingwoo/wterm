@@ -48,6 +48,9 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 # ── 서버 데몬 ────────────────────────────────────────────────────────
+# 압축을 푼 새 경로에 서비스를 재등록할 때는 start.sh가 아직 logs를 만들지 않았다.
+sudo -u "$RUN_USER" mkdir -p -m 700 "$REPO_DIR/logs"
+
 # LaunchDaemon은 로그인 셸을 거치지 않아 PATH가 최소값(/usr/bin:/bin:...)이다.
 # 서버가 실행하는 SSH 클라이언트와 셸에서 쓸 명령의 검색 경로를 명시한다.
 DAEMON_PATH="$RUN_HOME/.local/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
