@@ -13,6 +13,7 @@
 | 저장한 서버와 연결, 상태 전파 | [connections.py](../server/connections.py) · [project_status.py](../server/project_status.py) |
 | 로컬·SSH 셸의 PTY, 재접속, 출력과 종료 | [session.py](../server/session.py) |
 | 파일 탭, 전송, 호스트 키 검증 | [sftp.py](../server/sftp.py) · [host_keys.py](../server/host_keys.py) |
+| 파일 탭 연결, 목록, 전송 대기열, 대화상자 | [sftp.js](../static/modules/sftp.js) · [sftp-list.js](../static/modules/sftp-list.js) · [sftp-transfer.js](../static/modules/sftp-transfer.js) · [sftp-ui.js](../static/modules/sftp-ui.js) |
 | 탭과 분할 창, 입력, 목록과 편집 화면 | [app.js](../static/app.js) · [modules](../static/modules/) · [style.css](../static/style.css) |
 
 프런트엔드는 빌드 없이 ES 모듈을 제공합니다. xterm.js와 애드온은
@@ -68,6 +69,23 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
   `4404`는 알 수 없는 대상, `4408`은 유휴 종료, `4409`는 명시적 종료를 뜻합니다.
   Origin 거부는 WebSocket이 열리기 전에 HTTP 403으로 처리합니다.
 
+### SFTP 요청과 응답
+
+파일 탭마다 `/api/sftp/ws` 소켓 하나가 현재 원격 경로와 전송 상태를 유지합니다. 브라우저가
+이전 응답을 받은 뒤 다음 요청을 보냅니다. 재접속한 소켓에서 이전 작업을 이어가지 않습니다.
+
+| 요청 | 처리 방식 |
+| --- | --- |
+| `list`, `cd` | 최초 연결과 같은 `list` 응답입니다. `scandir` 결과의 `mtime`은 초 단위이고 `permissions`는 정수입니다. `owner`에는 이름 또는 UID 문자열을 넣습니다. 없는 속성은 `null`입니다. |
+| `put`, 바이너리 청크, `finish` | 같은 폴더에 임시 파일을 만듭니다. 충돌하면 `exists`를 반환합니다. 사용자가 승인한 파일만 `overwrite: true`로 다시 요청해 완료 시 원자적으로 교체합니다. |
+| `get`, `next` | 파일 크기 응답 이후 `next`마다 최대 128 KiB 또는 `done`을 받습니다. 전송 취소 시 `cancel` 응답까지 기다립니다. |
+| `mkdir`, `rename` | 현재 폴더 안의 `name` 하나만 지정합니다. 이름 변경의 `new_name`도 단일 이름이며 덮어쓰지 않습니다. |
+| `delete` | `name`, `directory`, `confirm: true`를 보냅니다. 서버에서 종류를 재확인한 뒤 일반 파일 하나 또는 빈 폴더 하나만 삭제합니다. |
+| `chmod` | `name`과 0~511의 정수 `mode`를 받습니다. 기존 특수 비트를 보존하고 링크를 따라가지 않는 권한 변경만 요청합니다. |
+
+변경 요청에는 `done` 또는 오류 코드가 담긴 `error`로 응답합니다. 여러 항목을 처리할 때는
+각 실패를 기록하고 마지막에 한 번 목록을 갱신합니다. 파일 이름과 내용은 감사 로그에 남기지 않습니다.
+
 ## 기본 검사
 
 테스트와 개발 의존성 목록은 Git 저장소에만 있습니다. 일반 사용자로 저장소 루트에서 실행하세요.
@@ -119,7 +137,7 @@ CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_R
 ## 브라우저 검사
 
 기본 검사 환경에 npm으로 Playwright를 추가합니다. 저장한 연결과 순서 변경, 한글 입력,
-전체 화면 터미널 복사와 붙여넣기, 파일 전송, 업데이트 알림과 인증 만료를
+전체 화면 터미널 복사와 붙여넣기, [원격 파일 관리와 다중 전송](../tests/browser/sftp.cjs), 업데이트 알림과 인증 만료를
 Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하려면
 해당 엔진을 실행할 때 `BROWSER_PATH`에 경로를 지정하세요.
 

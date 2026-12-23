@@ -96,6 +96,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     updates.stop();
     projectSidebar.closeEditor();
     copyDialog.close();
+    // 다른 소켓에서 만료를 먼저 알리더라도 파일 대화상자와 전송을 즉시 정리한다.
+    for (const tab of allTabs()) tab.files?.revoke();
     loginErrorEl.textContent = message || "";
     loginOverlayEl.classList.add("visible");
     loginPasswordEl.focus();
@@ -773,6 +775,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       pane.el.classList.toggle("focused", pane === focusedPane && panes.length > 1);
       pane.el.classList.toggle("empty", pane.tabs.length === 0);
       pane.searchBtnEl.disabled = !pane.activeTab?.term;
+      pane.searchBtnEl.hidden = pane.activeTab?.agent === "sftp";
       pane.copyBtnEl.hidden = !pane.activeTab?.term;
       if (pane.searchBtnEl.disabled && !pane.searchEl.hidden) closeSearch(pane, { focus: false });
       for (const t of pane.tabs) {

@@ -373,6 +373,7 @@ async def edit_catalog(request: Request):
 
 @app.websocket("/api/sftp/ws")
 async def sftp_ws(ws: WebSocket, project: str = ""):
+    """목록·전송·파일 관리 요청은 같은 인증 소켓의 FileTab에서 순서대로 처리한다."""
     client = _peer(ws)
     if not origin_allowed(ws):
         _audit_throttled("sftp-reject", client, "origin")

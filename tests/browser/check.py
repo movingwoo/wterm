@@ -65,7 +65,7 @@ Host wt-password
         await asyncio.to_thread(run_browser, key.get_fingerprint())
 
 
-@pytest.mark.parametrize("suite", ["ime", "clipboard", "connections", "updates", "expiry"])
+@pytest.mark.parametrize("suite", sorted(path.stem for path in Path(__file__).parent.glob("*.cjs")))
 def test_browser(suite, start_server, repo_copy):
     if suite == "updates":
         with (repo_copy / "server/updates.py").open("a") as module:

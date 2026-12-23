@@ -204,7 +204,8 @@ async function checkShellTabs(pc, mobile, id) {
     assert.equal(await pc.locator(".connection-dot.live").count(), 2);
     await screenshot(pc, "saved-split");
     const download = pc.waitForEvent("download");
-    await pc.getByRole("button", { name: "한글 테스트.txt 다운로드" }).click();
+    await pc.locator(".sftp-list").getByText("한글 테스트.txt").click();
+    await pc.getByRole("button", { name: "다운로드 (1)" }).click();
     const copy = path.join(path.dirname(TEST_DIR), "사본.txt");
     await (await download).saveAs(copy);
     await pc.locator(".sftp input[type=file]").setInputFiles(copy);

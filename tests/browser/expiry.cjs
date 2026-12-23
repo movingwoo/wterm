@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
-const { TEST_BASE, TEST_PWD, BROWSER = "webkit", BROWSER_PATH } = process.env;
+const fs = require("node:fs");
+const path = require("node:path");
+const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH } = process.env;
 
 (async () => {
   const browser = await require("playwright")[BROWSER].launch({ executablePath: BROWSER_PATH });
@@ -12,17 +14,27 @@ const { TEST_BASE, TEST_PWD, BROWSER = "webkit", BROWSER_PATH } = process.env;
     await page.locator("#login-password").fill(TEST_PWD);
     await page.keyboard.press("Enter");
     const files = page.waitForEvent("websocket", socket => socket.url().includes("/api/sftp/ws"));
+    const original = path.join(TEST_DIR, "original");
+    fs.writeFileSync(original, "keep");
     await page.locator(".open-files").click();
     const closed = (await files).waitForEvent("close");
     await page.locator(".sftp-list").getByText("새 폴더").waitFor();
+    await page.locator('.sftp input[type="file"]').setInputFiles(["original", "pending"].map(name => ({
+      name, mimeType: "text/plain", buffer: Buffer.from("new"),
+    })));
+    await page.locator(".sftp-conflict").waitFor();
     await page.locator("#add-connection").click();
     await page.locator("#connection-editor").waitFor();
     await page.locator("#login-overlay.visible").waitFor();
     await closed;
     await page.locator("#connection-editor").waitFor({state: "hidden"});
-    await page.locator(".sftp-list > div").first().waitFor({state: "detached"});
+    await page.locator(".sftp-list tbody tr").first().waitFor({state: "detached"});
+    assert.equal(await page.locator(".sftp-queue li").count(), 0);
+    assert.ok(await page.locator(".sftp-conflict").isHidden());
+    assert.equal(fs.readFileSync(original, "utf8"), "keep");
+    assert.ok(!fs.existsSync(path.join(TEST_DIR, "pending")));
     assert.deepEqual(errors, []);
-    console.log(BROWSER, "expiry closes file socket and editor, clears listing OK");
+    console.log(BROWSER, "expiry closes file socket and editor, clears listing and stops the queue OK");
   } finally {
     await browser.close();
   }

@@ -57,6 +57,11 @@ This file contains the detailed architecture, protocol, operational assumptions,
 - The file tab uses a separate authenticated `/api/sftp/ws` socket. Close it with the tab.
   A transfer has one outstanding chunk. Never replace a destination before explicit overwrite
   consent and successful completion. Do not bind terminal search or the key bar to a file tab.
+- Process each file queue sequentially in its original directory. Stop and clear the queue on
+  disconnect or authentication loss. Keep each browser download separate. Use directory
+  listing attributes for metadata. Scope remote changes to single names in the current
+  directory, reject symlinks and require confirmation for each file or empty directory deleted.
+  Never overwrite on rename or apply permission changes recursively.
 
 - Only `shell`, `ssh`, and `sftp` are valid saved methods. Local shells have no server reference. SSH and SFTP require a saved server. Schema version 2 converts existing CLI connections to local shells or SSH according to their server reference and removes the obsolete `start` field. Keep validation in the migration transaction so a failed upgrade preserves the old DB.
 - Use `<project>#shell` for the default local or SSH terminal (number 1). The project component is a legacy name or a stable saved ID. Additional terminals on a saved connection use `<id>#shell:<number>`. Each has its own transition lock. Hold the connection's `#shells` lock during the catalog recheck and spawn so edits cannot race a new session. Release it before replay or termination. SFTP uses a separate `#sftp` lock and one socket per file tab.

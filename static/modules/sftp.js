@@ -1,4 +1,8 @@
 /* 파일 탭마다 독립된 소켓. 서버가 청크를 처리한 뒤에만 다음 청크를 보낸다. */
+import { button, element } from "./sftp-ui.js";
+import { createFileList } from "./sftp-list.js";
+import { createTransfers } from "./sftp-transfer.js";
+
 const errors = {
   "host-key": "등록한 서버 지문과 다르거나 검증할 수 없습니다. 연결을 차단했습니다.",
   "host-file": "지문 파일을 읽거나 쓸 수 없습니다. W-Term 서버의 SSH 설정과 known_hosts 권한을 확인하세요.",
@@ -8,6 +12,9 @@ const errors = {
   unsupported: "서버가 SFTP 또는 요청한 파일 작업을 지원하지 않습니다.",
   denied: "파일 또는 폴더에 접근할 권한이 없습니다.",
   missing: "파일 또는 폴더가 없습니다.",
+  exists: "같은 이름의 파일이나 폴더가 있습니다.",
+  "not-file": "같은 이름의 폴더 또는 일반 파일이 아닌 항목이 있습니다.",
+  rmdir: "폴더가 비어 있는지와 삭제 권한을 확인하세요.",
   invalid: "파일 이름이나 전송 크기를 확인하세요.",
   truncated: "전송 도중 원본 파일 크기가 바뀌었습니다.",
   timeout: "응답 시간이 초과되었습니다.",
@@ -16,44 +23,21 @@ const errors = {
   io: "원격 파일 작업에 실패했습니다.",
 };
 
-function element(tag, label = "") {
-  const node = document.createElement(tag);
-  node.textContent = label;
-  return node;
-}
-
-function button(label, action) {
-  const node = element("button", label);
-  node.type = "button";
-  node.onclick = action;
-  return node;
-}
-
-function sizeLabel(size) {
-  if (size < 1024) return size + " B";
-  if (size < 1024 * 1024) return (size / 1024).toFixed(1) + " KB";
-  return (size / (1024 * 1024)).toFixed(1) + " MB";
+function errorText(error) {
+  return errors[error.message] || errors.io;
 }
 
 export function createFileBrowser(host, project, showLogin, status) {
-  const toolbar = element("div");
-  const path = element("div");
-  const list = element("div");
-  const footer = element("div");
+  const footer = element("div", "", "sftp-footer");
   const note = element("span");
-  const picker = element("input");
-  picker.type = "file";
-  picker.hidden = true;
-  const parent = button("상위 폴더", () => navigate(".."));
-  const refresh = button("새로고침", () => navigate());
-  const upload = button("업로드", () => picker.click());
-  const cancel = button("취소", () => {
-    cancelled = true;
-    cancel.disabled = true;
-    note.textContent = "전송 취소 중…";
-  });
   const retry = button("다시 연결", connect);
-  const progress = element("progress");
+  const transfers = createTransfers({ note, run, refresh, errorText });
+  const view = createFileList(host, {
+    note, navigate, change,
+    upload: files => transfers.enqueue(files, true),
+    download: items => transfers.enqueue(items, false),
+  });
+
   const trust = element("section");
   trust.className = "sftp-trust";
   trust.hidden = true;
@@ -97,62 +81,50 @@ export function createFileBrowser(host, project, showLogin, status) {
     login.hidden = true;
     note.textContent = "인증 중…";
   };
-  progress.setAttribute("aria-label", "파일 전송 진행률");
   host.classList.add("sftp");
-  toolbar.className = "sftp-tools";
-  path.className = "sftp-path";
-  list.className = "sftp-list";
-  footer.className = "sftp-footer";
   note.setAttribute("role", "status");
-  retry.hidden = cancel.hidden = progress.hidden = true;
-  toolbar.append(parent, refresh, upload, picker);
-  footer.append(note, progress, cancel, retry);
-  host.append(toolbar, path, trust, login, list, footer);
+  retry.hidden = true;
+  footer.append(note, view.summary, transfers.progress, transfers.stop, transfers.toggle, retry);
+  host.append(view.toolbar, trust, login, view.list, transfers.conflict, transfers.panel, footer);
 
   let socket;
   let pending;
-  let chunk;
-  let cancelled = false;
   let disposed = false;
+  let busy = true;
 
-  function lock(busy) {
-    toolbar.inert = list.inert = busy;
-    host.setAttribute("aria-busy", String(busy));
+  function lock(value) {
+    busy = value;
+    view.lock(value);
+    transfers.lock(value);
+    host.setAttribute("aria-busy", String(value));
+    host.classList.remove("dropping");
   }
 
-  function request(message) {
+  function request(connection, message) {
     return new Promise((resolve, reject) => {
-      if (disposed || socket.readyState !== WebSocket.OPEN) return reject(new Error("connection"));
+      if (disposed || connection !== socket || connection.readyState !== WebSocket.OPEN) {
+        return reject(new Error("connection"));
+      }
+      if (pending) return reject(new Error("io"));
+      connection.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
       pending = { resolve, reject };
-      socket.send(message instanceof ArrayBuffer ? message : JSON.stringify(message));
     });
   }
 
-  function render(data) {
-    chunk = data.chunk;
-    path.textContent = data.path;
-    parent.disabled = data.path === "/";
-    list.replaceChildren();
-    const sorted = data.entries.sort((a, b) =>
-      Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name, "ko")
-    );
-    for (const item of sorted) {
-      const row = element("div");
-      const name = item.directory
-        ? button(item.name, () => navigate(item.name))
-        : element("span", item.name);
-      name.dir = "auto";
-      row.append(name);
-      if (item.directory) {
-        row.append(element("small", "폴더"));
-      } else {
-        const save = button("다운로드", () => run(() => download(item)));
-        save.setAttribute("aria-label", item.name + " 다운로드");
-        row.append(element("small", sizeLabel(item.size)), save);
-      }
-      list.append(row);
-    }
-    note.textContent = sorted.length ? "항목 " + sorted.length + "개" : "빈 폴더입니다.";
+  function render(data, failures) {
+    if (view.render(data, failures)) transfers.clear();
+    transfers.setChunk(data.chunk);
+  }
+
+  function reset() {
+    trust.hidden = login.hidden = true;
+    trust.replaceChildren();
+    secret.value = "";
+    pending?.reject(new Error("connection"));
+    pending = null;
+    transfers.clear();
+    view.clear();
+    lock(true);
   }
 
   function connect() {
@@ -165,6 +137,7 @@ export function createFileBrowser(host, project, showLogin, status) {
       encodeURIComponent(project));
     socket.binaryType = "arraybuffer";
     socket.onmessage = ({ data }) => {
+      if (disposed || socket.readyState !== WebSocket.OPEN) return;
       const result = typeof data === "string" ? JSON.parse(data) : data;
       if (pending) {
         const { resolve, reject } = pending;
@@ -184,127 +157,87 @@ export function createFileBrowser(host, project, showLogin, status) {
       }
     };
     socket.onclose = (event) => {
-      trust.hidden = true;
-      trust.replaceChildren();
-      secret.value = "";
-      login.hidden = true;
-      pending?.reject(new Error("connection"));
-      pending = null;
       if (disposed) return;
-      lock(true);
-      list.replaceChildren();
-      path.textContent = "";
+      reset();
       note.textContent = errors[event.reason] || errors.connection;
       status("disconnected", note.textContent);
+      retry.hidden = false;
       if (event.code === 4401) showLogin("인증이 만료되었습니다. 다시 로그인하세요.");
-      else retry.hidden = false;
     };
   }
 
   async function run(action) {
+    if (busy || disposed || socket.readyState !== WebSocket.OPEN) return;
+    // 파일 선택기나 로컬 읽기가 늦게 끝나도 재접속한 소켓에는 요청하지 않는다.
+    const connection = socket;
+    const active = () => !disposed && socket === connection && connection.readyState === WebSocket.OPEN;
     lock(true);
-    cancelled = false;
-    cancel.disabled = false;
     try {
-      await action();
+      await action(message => request(connection, message));
     } catch (error) {
-      if (socket.readyState !== WebSocket.OPEN || disposed) return;
-      if (!progress.hidden) await request({ type: "cancel" }).catch(() => {});
-      if (error.name !== "AbortError") note.textContent = errors[error.message] || errors.io;
+      if (active()) note.textContent = errorText(error);
     } finally {
-      progress.hidden = cancel.hidden = true;
-      if (socket.readyState === WebSocket.OPEN) lock(false);
+      if (active()) lock(false);
     }
+  }
+
+  async function refresh(send, failures) {
+    render(await send({ type: "list" }), failures);
   }
 
   function navigate(name) {
-    run(async () => render(await request(name ? { type: "cd", name } : { type: "list" })));
+    run(async send => render(await send(name ? { type: "cd", name } : { type: "list" })));
   }
 
-  function startTransfer(name, size) {
-    progress.max = size || 1;
-    progress.value = 0;
-    note.textContent = name + " · " + sizeLabel(size);
-    progress.hidden = cancel.hidden = false;
-  }
-
-  async function stop() {
-    await request({ type: "cancel" });
-    note.textContent = "전송을 취소했습니다.";
-  }
-
-  picker.onchange = () => {
-    const [file] = picker.files;
-    picker.value = "";
-    if (!file) return;
-    run(async () => {
-      const command = { type: "put", name: file.name, size: file.size };
-      try {
-        await request(command);
-      } catch (error) {
-        if (error.message !== "exists") throw error;
-        if (!confirm("‘" + file.name + "’ 파일을 덮어쓸까요?")) return;
-        await request({ ...command, overwrite: true });
+  function change(commands) {
+    run(async send => {
+      const failures = new Map();
+      for (const command of commands) {
+        try {
+          await send(command);
+        } catch (error) {
+          if (error.message === "connection") throw error;
+          failures.set(command.name, errorText(error));
+        }
       }
-      startTransfer(file.name, file.size);
-      for (let offset = 0; offset < file.size; offset += chunk) {
-        const data = await file.slice(offset, offset + chunk).arrayBuffer();
-        if (cancelled) return stop();
-        await request(data);
-        progress.value += data.byteLength;
+      await refresh(send, failures);
+      if (failures.size) {
+        const [name, reason] = failures.entries().next().value;
+        note.textContent = "실패 " + failures.size + "개 · " + name + " · " + reason;
       }
-      if (cancelled) return stop();
-      cancel.disabled = true;
-      await request({ type: "finish" });
-      render(await request({ type: "list" }));
-      note.textContent = file.name + " 업로드 완료";
     });
-  };
-
-  async function download(item) {
-    // 큰 파일은 지원 브라우저에서 선택한 파일로 직접 쓴다.
-    const destination = item.size >= 16 * 1024 * 1024 && window.showSaveFilePicker
-      ? await window.showSaveFilePicker({ suggestedName: item.name }) : null;
-    const parts = [];
-    let writer;
-    try {
-      if (destination) writer = await destination.createWritable();
-      const meta = await request({ type: "get", name: item.name });
-      startTransfer(item.name, meta.size);
-      let received = 0;
-      for (;;) {
-        if (cancelled) return await stop();
-        const data = await request({ type: "next" });
-        if (data.type === "done") break;
-        if (writer) await writer.write(data);
-        else parts.push(data);
-        received += data.byteLength;
-        progress.value = received;
-      }
-      if (received !== meta.size) throw new Error("truncated");
-      if (cancelled) return await stop();
-      if (writer) {
-        await writer.close();
-        writer = null;
-      } else {
-        const link = element("a");
-        link.download = item.name;
-        link.href = URL.createObjectURL(new Blob(parts, { type: "application/octet-stream" }));
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
-      }
-      note.textContent = item.name + " 전송 완료";
-    } finally {
-      if (writer) await writer.abort().catch(() => {});
-    }
   }
+
+  host.ondragover = event => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = busy ? "none" : "copy";
+    host.classList.toggle("dropping", !busy);
+  };
+  host.ondragleave = event => {
+    if (!host.contains(event.relatedTarget)) host.classList.remove("dropping");
+  };
+  host.ondrop = event => {
+    event.preventDefault();
+    host.classList.remove("dropping");
+    if (busy) return;
+    const files = Array.from(event.dataTransfer.items)
+      .filter(item => item.kind === "file" && !item.webkitGetAsEntry?.()?.isDirectory)
+      .map(item => item.getAsFile()).filter(Boolean);
+    if (files.length) transfers.enqueue(files, true);
+    else note.textContent = "일반 파일을 선택하세요.";
+  };
 
   connect();
   return {
+    revoke() {
+      if (socket.readyState === WebSocket.CLOSED) return;
+      reset();
+      socket.close();
+    },
     dispose() {
-      secret.value = "";
       disposed = true;
-      cancelled = true;
+      reset();
       socket.close();
     },
   };

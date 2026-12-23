@@ -82,6 +82,13 @@ def _name(value) -> str:
     return value
 
 
+def _new_name(value) -> str:
+    name = _name(value)
+    if "\\" in name or not name.strip():
+        raise RequestError("invalid")
+    return name
+
+
 class FileTab:
     """한 요청에 한 응답. 다음 청크는 앞 청크가 소비된 뒤에만 요청한다."""
 
@@ -111,7 +118,8 @@ class FileTab:
         async for entry in self.client.scandir(directory):
             if entry.filename in (".", ".."):
                 continue
-            kind = entry.attrs.type
+            attrs = entry.attrs
+            kind = attrs.type
             if kind not in (asyncssh.FILEXFER_TYPE_DIRECTORY, asyncssh.FILEXFER_TYPE_REGULAR):
                 continue
             if len(rows) >= MAX_ENTRIES:
@@ -119,10 +127,58 @@ class FileTab:
             rows.append({
                 "name": entry.filename,
                 "directory": kind == asyncssh.FILEXFER_TYPE_DIRECTORY,
-                "size": entry.attrs.size,
+                "size": attrs.size,
+                "mtime": attrs.mtime,
+                "permissions": None if attrs.permissions is None else attrs.permissions & 0o7777,
+                "owner": attrs.owner or (str(attrs.uid) if attrs.uid is not None else None),
             })
         self.cwd = directory
         return {"type": "list", "path": directory, "entries": rows, "chunk": CHUNK}
+
+    async def unused_path(self, name):
+        path = posixpath.join(self.cwd, _new_name(name))
+        try:
+            await self.client.lstat(path)
+        except asyncssh.SFTPNoSuchFile:
+            return path
+        raise RequestError("exists")
+
+    async def change(self, msg):
+        op = msg["type"]
+        if op == "mkdir":
+            await self.client.mkdir(await self.unused_path(msg.get("name")))
+            return {"type": "done"}
+
+        path = posixpath.join(self.cwd, _name(msg.get("name")))
+        attrs = await self.client.lstat(path)
+        if attrs.type not in (asyncssh.FILEXFER_TYPE_DIRECTORY, asyncssh.FILEXFER_TYPE_REGULAR):
+            raise RequestError("invalid")
+        if op == "rename":
+            # 사전 조회 뒤에 생긴 파일도 보존하도록 덮어쓰기 플래그 없이 요청한다.
+            target = await self.unused_path(msg.get("new_name"))
+            await self.client.rename(path, target)
+        elif op == "delete":
+            directory = attrs.type == asyncssh.FILEXFER_TYPE_DIRECTORY
+            if msg.get("confirm") is not True or msg.get("directory") is not directory:
+                raise RequestError("invalid")
+            if directory:
+                try:
+                    await self.client.rmdir(path)
+                except asyncssh.SFTPFailure:
+                    # SFTP v3는 비어 있지 않은 폴더도 일반 실패로 알린다.
+                    raise RequestError("rmdir") from None
+            else:
+                await self.client.remove(path)
+        elif op == "chmod":
+            mode = msg.get("mode")
+            if type(mode) is not int or not 0 <= mode <= 0o777:
+                raise RequestError("invalid")
+            if attrs.permissions is None:
+                raise RequestError("unsupported")
+            # 선택한 아홉 권한만 바꾼다. 조회 후 링크로 바뀌어도 대상을 따라가지 않는다.
+            await self.client.chmod(path, (attrs.permissions & 0o7000) | mode,
+                                    follow_symlinks=False)
+        return {"type": "done"}
 
     async def start(self, msg):
         path = posixpath.join(self.cwd, _name(msg.get("name")))
@@ -131,12 +187,14 @@ class FileTab:
         except asyncssh.SFTPNoSuchFile:
             attrs = None
         if attrs and attrs.type != asyncssh.FILEXFER_TYPE_REGULAR:
-            raise RequestError("invalid")
+            raise RequestError("not-file")
         if msg["type"] == "get":
             if not attrs:
                 raise RequestError("missing")
             self.handle = await self.client.open(path, "rb")
             self.remaining = (await self.handle.stat()).size
+            if self.remaining is None:
+                raise RequestError("unsupported")
             return {"type": "file", "size": self.remaining}
 
         size = msg.get("size")
@@ -192,6 +250,8 @@ class FileTab:
                 return await self.listing(posixpath.join(self.cwd, child))
             if op in ("get", "put"):
                 return await self.start(msg)
+            if op in ("mkdir", "rename", "delete", "chmod"):
+                return await self.change(msg)
         elif op == "next" and not self.partial:
             if self.remaining:
                 data = await self.handle.read(min(CHUNK, self.remaining))
@@ -225,6 +285,10 @@ def _reason(exc):
         return "unsupported"
     if isinstance(exc, asyncssh.SFTPPermissionDenied):
         return "denied"
+    if isinstance(exc, asyncssh.SFTPFileAlreadyExists):
+        return "exists"
+    if isinstance(exc, asyncssh.SFTPDirNotEmpty):
+        return "rmdir"
     if isinstance(exc, (asyncssh.SFTPNoSuchFile, asyncssh.SFTPNoSuchPath)):
         return "missing"
     if isinstance(exc, TimeoutError):

@@ -7,7 +7,7 @@
 
 | 하려는 일 | 안내 |
 | --- | --- |
-| 원격 서버에 접속하고 파일 주고받기 | [연결 추가와 복제](connections.md#연결-추가와-복제) · [서버 지문 확인](connections.md#첫-접속과-서버-지문) · [파일 전송](connections.md#파일-전송) |
+| 원격 서버에 접속하고 파일 관리하기 | [연결 추가와 복제](connections.md#연결-추가와-복제) · [서버 지문 확인](connections.md#첫-접속과-서버-지문) · [파일 전송](connections.md#파일-전송) · [원격 파일 관리](connections.md#원격-파일-관리) |
 | 작업 중인 셸로 돌아가기 | [탭과 세션](connections.md#탭과-세션) · [단축키와 모바일 입력](connections.md#단축키와-모바일-입력) |
 | 비밀번호나 접속 주소 바꾸기 | [로그인 비밀번호 변경](configuration.md#로그인-비밀번호-변경) · [서버 설정](configuration.md#서버-설정) |
 
