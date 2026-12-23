@@ -517,10 +517,17 @@ async def terminal_ws(
 
     requested = ws.query_params.get("session")
     try:
-        number = catalog.session_number(project_name, requested, allow_new=True)
+        if requested == "new":
+            number = await catalog.reserve_shell(project_name)
+        else:
+            number = catalog.session_number(project_name, requested)
     except CatalogError as exc:
         _audit("ws-reject", reason="bad-session", client=client, project=project_name)
         await ws.close(code=4400, reason=str(exc))
+        return
+    except (sqlite3.Error, OSError):
+        _audit("catalog-error", client=client, action="reserve-shell")
+        await ws.close(code=1011, reason="새 셸 번호를 저장할 수 없습니다.")
         return
 
     session_key = shell_key(project_name, number)

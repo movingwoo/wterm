@@ -19,6 +19,7 @@ This file contains the detailed architecture, protocol, operational assumptions,
 - `server/config.py`: loads and validates `projects.json`.
 - `server/connections.py`: validates and persists saved servers and connections in SQLite and resolves their IDs for terminal and file tabs.
 - `connection_order` stores optional positions separately from the version 2 connection records. Publish the catalog in this order, followed by new entries in insertion order. Move a single ID under the same write lock as catalog edits. Preserve running sessions and their original settings.
+- Reserve additional shell numbers in `shell_counters` in a worker thread under the catalog write lock. Commit the reservation before starting the shell. Never reuse a reserved number after a failed spawn, restart or updater rollback. A rollback keeps the larger counter for each connection ID shared by both databases. The default shell stays number 1.
 - `server/sftp.py` and `server/host_keys.py`: manage file transfers, authentication prompts, and host key verification with AsyncSSH.
 - `server/session.py`: spawns PTYs and manages input, resize, replay, detach grace, and termination.
 - `server/main.py`: FastAPI middleware/routes, Origin checks, terminal WebSocket protocol, proxy handling, PID locking, and dependency assembly. It must keep loading `projects.json` at import time for the real-process repo-copy test isolation.

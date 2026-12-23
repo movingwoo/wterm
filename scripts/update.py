@@ -303,6 +303,27 @@ def restore_data(root, backup):
         db.unlink(missing_ok=True)
 
 
+def keep_shell_numbers(root, latest):
+    """이전 DB를 복원해도 복구 직전의 주소가 새 셸을 가리키지 않게 한다."""
+    previous = checked_path(latest, DB)
+    restored = checked_path(root, DB)
+    if not previous.exists() or not restored.exists():
+        return
+    with closing(sqlite3.connect(restored.as_uri(), uri=True)) as db, db:
+        db.execute("ATTACH DATABASE ? AS recent", (previous.as_uri() + "?immutable=1",))
+        for schema in ("main", "recent"):
+            if not db.execute(f"SELECT 1 FROM {schema}.sqlite_master "
+                              "WHERE type='table' AND name='shell_counters'").fetchone():
+                return
+        db.execute("""
+            INSERT OR REPLACE INTO main.shell_counters(id, last_number)
+            SELECT c.id, r.last_number FROM main.connections c
+            JOIN recent.shell_counters r ON c.id=r.id
+            LEFT JOIN main.shell_counters s ON c.id=s.id
+            WHERE s.last_number IS NULL OR s.last_number < r.last_number
+        """)
+
+
 def record_pending(backup, source, added, restart):
     # 첫 줄은 Python을 실행하기 전 update.sh에서도 읽는다. 이 파일을 게시한
     # 뒤에만 설치본을 건드리고, 기동 검사 또는 복구가 끝난 뒤에만 지운다.
@@ -425,6 +446,8 @@ def apply(root, source, backups, *, rollback=False, yes=False):
         # 서버를 중지해 둔 설치도 설정과 연결 DB 마이그레이션을 같은 코드로 검사한다.
         run(root, ".venv/bin/python", "-c",
             "import asyncio; from server.main import catalog; asyncio.run(catalog.load())")
+        if rollback:
+            keep_shell_numbers(root, backup)
         if pid:
             start(root)
         (backups / "pending").unlink()

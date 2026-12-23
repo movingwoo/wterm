@@ -154,7 +154,6 @@ class Catalog:
         self.servers = {}
         self.connections = {}
         self.file_tabs = {}
-        self._last_session: dict[str, int] = {}
         self._writes = asyncio.Lock()
 
     def _db(self):
@@ -181,6 +180,14 @@ class Catalog:
                 CREATE TABLE IF NOT EXISTS connection_order (
                     id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
                     position INTEGER NOT NULL UNIQUE
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS shell_counters (
+                    id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
+                    last_number INTEGER NOT NULL CHECK (
+                        typeof(last_number) = 'integer' AND last_number BETWEEN 2 AND 999999999
+                    )
                 )
             """)
             if db.execute("PRAGMA foreign_key_check").fetchone():
@@ -228,20 +235,37 @@ class Catalog:
         row = self.connections.get(key)
         return row is None or agent_for(row) == agent
 
-    def session_number(self, key: str, value: str | None, *, allow_new: bool = False) -> int:
-        """번호를 생략하면 기본 셸, 새 탭 요청이면 이 연결에서 쓰지 않은 번호다."""
+    def session_number(self, key: str, value: str | None) -> int:
+        """번호를 생략하면 기본 셸, 새 탭 요청이면 이 연결에서 쓰지 않은 번호다.
+
+        이 함수는 기본 셸과 기존 번호만 해석한다. 새 번호는 reserve_shell에서 별도로 발급한다.
+        """
         if value is None or value == "1":
             return 1
-        if key in self.connections:
-            if value == "new" and allow_new:
-                # 기기마다 별도로 번호를 고르면 동시에 연 두 탭이 서로를 끊을 수 있다.
-                # 늦게 도착한 종료 요청이 새 셸을 끊지 않도록 번호는 재사용하지 않는다.
-                number = self._last_session.get(key, 1) + 1
-                self._last_session[key] = number
-                return number
-            if re.fullmatch(r"[1-9][0-9]{0,8}", value):
-                return int(value)
+        if key in self.connections and re.fullmatch(r"[1-9][0-9]{0,8}", value):
+            return int(value)
         raise CatalogError("잘못된 세션 번호입니다.")
+
+    def _reserve_number(self, key):
+        # 기기마다 별도로 번호를 고르면 동시에 연 두 탭이 서로를 끊을 수 있다.
+        # 늦게 도착한 종료 요청이 새 셸을 끊지 않도록 번호는 재사용하지 않는다.
+        # 기동 전 커밋해 서버가 비정상 종료돼도 과거 주소가 다른 셸에 붙지 않게 한다.
+        with closing(self._db()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT last_number FROM shell_counters WHERE id=?", (key,)).fetchone()
+            number = row[0] + 1 if row else 2
+            if number > 999999999:
+                raise CatalogError("추가 셸에 배정할 번호가 없습니다.")
+            db.execute("INSERT OR REPLACE INTO shell_counters(id, last_number) VALUES (?, ?)",
+                       (key, number))
+            return number
+
+    async def reserve_shell(self, key):
+        async with self._writes:
+            row = self.connections.get(key)
+            if row is None or agent_for(row) != "shell":
+                raise CatalogError("저장한 터미널 연결에서만 새 셸을 열 수 있습니다.")
+            return await to_thread.run_sync(self._reserve_number, key)
 
     def transition(self, key, agent):
         # 셸별 잠금은 긴 종료 작업도 포함한다. 연결 편집과는 설정 재확인 및
@@ -362,6 +386,4 @@ class Catalog:
                 rows[row["id"]] = row
             else:
                 del rows[key]
-                if table == "connections":
-                    self._last_session.pop(key, None)
             return row

@@ -265,6 +265,54 @@ def test_concurrent_new_tabs_get_distinct_sessions(start_server):
     assert c.post(end + "&session=3").json()["ended"]
 
 
+def test_old_number_cannot_take_over_or_end_new_shell_after_restart(start_server):
+    server = start_server()
+    c = client(server)
+    body = {"name": "작업", "method": "shell"}
+    key = c.post("/api/connections", json=body).raise_for_status().json()["id"]
+    url = f"/ws/{key}?session="
+    with ws_connect(server, url + "new", token=c.cookies["wterm_token"]) as old:
+        assert response(old)["session"] == 2
+        end_shell(old)
+    server.stop()
+
+    restarted = start_server()
+    c = client(restarted)
+    token = c.cookies["wterm_token"]
+    with ws_connect(restarted, f"/ws/{key}", token=token) as primary, \
+            ws_connect(restarted, url + "new", token=token) as owner:
+        assert response(primary)["session"] == 1
+        assert response(owner)["session"] == 3
+        with ws_connect(restarted, url + "2", token=token) as stale:
+            rejected(stale, 4404)
+        assert not c.post(f"/api/session/end?project={key}&session=2").json()["ended"]
+        assert c.get("/api/connections").json()["connections"][0]["sessions"] == [1, 3]
+        send_line(owner, "printf 'OWNER-%s' OK")
+        recv_until(owner, "OWNER-OK")
+        end_shell(owner)
+        end_shell(primary)
+    c.delete("/api/connections/" + key).raise_for_status()
+    with sqlite3.connect(restarted.root / "data/connections.sqlite3") as db:
+        assert not db.execute("SELECT * FROM shell_counters WHERE id=?", (key,)).fetchall()
+
+
+def test_new_shell_requires_durable_number(start_server):
+    server = start_server()
+    c = client(server)
+    key = c.post("/api/connections", json={"name": "저장", "method": "shell"}).json()["id"]
+    token = c.cookies["wterm_token"]
+    url = f"/ws/{key}?session=new"
+    with sqlite3.connect(server.root / "data/connections.sqlite3") as db:
+        db.execute("INSERT INTO shell_counters VALUES (?,999999999)", (key,))
+    with ws_connect(server, url, token=token) as ws:
+        rejected(ws, 4400)
+    with sqlite3.connect(server.root / "data/connections.sqlite3") as db:
+        db.execute("DROP TABLE shell_counters")
+    with ws_connect(server, url, token=token) as ws:
+        rejected(ws, 1011)
+    assert not c.get("/api/connections").json()["connections"][0]["live"]
+
+
 def test_session_selection_rejects_invalid_or_missing_targets(start_server):
     server = start_server()
     c = client(server)

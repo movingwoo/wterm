@@ -236,6 +236,8 @@ update.apply(root, root.parent / "new", root / "data/updates", yes=True)
 def test_update_restart_and_restore(tmp_path, monkeypatch):
     """임시 설치 경로에서 실제 stop.sh, install.sh, start.sh, --rollback을 확인한다."""
     import httpx
+    from websockets.sync.client import connect
+    from test_ws import end_shell, status_message
     from scripts import update
     from server import updates
 
@@ -272,7 +274,7 @@ def test_update_restart_and_restore(tmp_path, monkeypatch):
             update.start(root)
             old_pid = update.running_pid(root)
             item = {"name": "테스트", "method": "shell"}
-            client.post("/api/connections", json=item).raise_for_status()
+            connection = client.post("/api/connections", json=item).raise_for_status().json()
             update.main()
             assert update.running_pid(root) != old_pid
             assert client.get("/api/updates").json()["current"] == version
@@ -280,11 +282,24 @@ def test_update_restart_and_restore(tmp_path, monkeypatch):
             backup, = (root / "data/updates").glob("backup-*")
             assert stat.S_IMODE(backup.stat().st_mode) == 0o700
             client.post("/api/connections", json=dict(item, name="두 번째")).raise_for_status()
+            # 백업에 없던 셸 번호를 발급해 둔다. 복구 후에도 이 주소는 재사용할 수 없다.
+            shell = origin.replace("http:", "ws:") + "/ws/" + connection["id"] + "?session=new"
+
+            def check_number(expected):
+                with connect(shell, origin=origin, open_timeout=10) as ws:
+                    status_message(ws)
+                    rows = client.get("/api/connections").json()["connections"]
+                    row = next(row for row in rows if row["id"] == connection["id"])
+                    assert row["sessions"] == [expected]
+                    end_shell(ws)
+
+            check_number(2)
             subprocess.run([root / "update.sh", "--rollback", backup.name, "--yes"],
                            cwd=tmp_path, timeout=75, check=True)
             assert client.get("/api/updates").json()["current"] == previous
             assert len(client.get("/api/connections").json()["connections"]) == 1
             assert (root / "projects.json").read_bytes() == config
+            check_number(3)
         finally:
             pid = update.running_pid(root)
             if pid:
