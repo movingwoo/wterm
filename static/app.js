@@ -7,7 +7,7 @@ import { installWebkitIme } from "./modules/webkit-ime.js";
 import { createCopyDialog, installTerminalSelection } from "./modules/terminal-copy.js";
 import { createUpdates } from "./modules/updates.js";
 import { agentFor, methodLabel } from "./modules/connection-editor.js";
-import { MAX_PANES, splitPane, collapsePane, updatePaneLimits } from "./modules/pane-layout.js";
+import { MAX_PANES, splitPane, collapsePane, updatePaneLimits, syncSplitters } from "./modules/pane-layout.js";
 import { createPaneDock } from "./modules/pane-dock.js";
 
 /* W-Term 프론트엔드: 탭별 xterm.js 터미널 + pane/입력/알림 조정 */
@@ -209,6 +209,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     if (fitFrame !== null) return;
     fitFrame = requestAnimationFrame(() => {
       fitFrame = null;
+      syncSplitters(panesEl);
       for (const tab of allTabs()) fitTab(tab);
     });
   }
@@ -795,10 +796,6 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
   function activateTab(tab) {
     const pane = tab.pane;
-    if (maximizedPane && pane !== maximizedPane) {
-      maximizedPane = null;
-      layoutPanes();
-    }
     const previous = pane.activeTab;
     if (previous && previous !== tab) previous.searchAddon?.clearDecorations();
     pane.activeTab = tab;
@@ -812,7 +809,11 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 프로젝트를 골랐는데 서랍이 화면을 계속 덮고 있으면 터미널이 열린 사실조차
     // 보이지 않는다. 모바일에서만 자동으로 닫고 데스크톱 접기 선호는 건드리지 않는다.
     collapseSidebarForMobile();
-    paintPanes();
+    // 복원 시 실제로 보여 줄 탭을 먼저 정해야 가려져 있던 탭의 알림이 보존된다.
+    if (maximizedPane && pane !== maximizedPane) {
+      maximizedPane = null;
+      layoutPanes();
+    } else paintPanes();
     syncHash();
     tab.el.scrollIntoView({ block: "nearest", inline: "nearest" });
     setStatus(tab.statusCls, tab.statusText);
@@ -1023,6 +1024,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
         activateTab(pane.activeTab);
       } else {
         paintPanes();
+        if (pane.activeTab) refreshPaneSearch(pane);
         syncHash();
         if (pane === focusedPane && !pane.activeTab) {
           closeSearch(pane, { focus: false });

@@ -583,7 +583,8 @@ body.sidebar-collapsed #sidebar-toggle svg { transform: rotate(180deg); }
   --last: 1;
   --gap: 6px;
   --available: calc(100% - var(--gap));
-  --unit: min(var(--minimum), var(--available) * 0.94 / (var(--first) + var(--last)));
+  --usable-fraction: 0.94;
+  --unit: min(var(--minimum), var(--available) * var(--usable-fraction) / (var(--first) + var(--last)));
   --cut: clamp(var(--unit) * var(--first), var(--available) * var(--split-ratio),
                var(--available) - var(--unit) * var(--last));
 }
@@ -766,7 +767,8 @@ body.split .pane-head { display: flex; }
 @container pane (max-width: 455px) {
   body.split .pane-actions { gap: 3px; padding: 0 4px; }
   body.split .pane-btn { padding: 0 6px; }
-  body.split .tab { max-width: 100%; gap: 4px; padding-left: 5px; }
+  body.split .tab { gap: 4px; padding-left: 5px; }
+  body.split .tab-name { min-width: 6ch; }
 }
 @container pane (max-width: 370px) {
   body.split .pane-head { flex-direction: column; }
@@ -1011,6 +1013,24 @@ body.session-open.files-active #key-bar { display: none; }
 .search-bar button:hover { background: var(--surface-hover); }
 .search-bar button:active { background: var(--surface-active); transform: translateY(1px); }
 .search-bar button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* 4열로 나눈 작은 창은 검색어와 결과·버튼을 두 줄로 표시한다. */
+@container pane (max-width: 280px) {
+  .search-bar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, clamp(24px, 16cqw, 30px));
+    top: 3px;
+    right: 3px;
+    width: calc(100% - 6px);
+    max-height: calc(100% - 6px);
+    overflow: auto;
+    padding: 3px;
+    gap: 2px;
+  }
+  .search-bar input { grid-column: 1 / -1; width: 100%; }
+  .search-result { min-width: 0; overflow-wrap: anywhere; }
+  .search-bar button { width: 100%; }
+}
 
 /* ── 모바일 키 바 ──────────────────────────────────────────────────
    폰 소프트 키보드에는 Esc·Tab·Ctrl·방향키가 없다. 물리 키보드가 있는 화면에서는

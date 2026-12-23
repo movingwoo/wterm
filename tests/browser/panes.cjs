@@ -208,6 +208,31 @@ async function check(page) {
   assert.equal(await all.count(), 2);
   assert.equal((await pane(local).boundingBox()).height, (await pane(ssh).boundingBox()).height);
   await move(files, local, "bottom");
+  await local.locator(".tab-name").click();
+  await open("logs");
+  await page.keyboard.insertText("while [ ! -e notify ]; do sleep 0.05; done; printf 'HIDDEN-%s\\007\\n' BELL");
+  await page.keyboard.press("Enter");
+  await ssh.locator(".tab-name").dblclick();
+  fs.writeFileSync(path.join(TEST_DIR, "notify"), "");
+  const waiting = page.locator(".tab.unread.bell").filter({hasText: "logs"});
+  await waiting.waitFor({state: "attached"});
+  // 사이드바에서 숨은 창의 다른 탭을 고르면 기존 탭은 아직 읽지 않았다.
+  await open("local");
+  assert.equal(await waiting.count(), 1);
+  assert.equal(await logs.getAttribute("aria-selected"), "false");
+  await logs.locator(".tab-name").click();
+  assert.equal(await waiting.count(), 0);
+  await pane(logs).locator(".pane-search-btn").click();
+  await pane(logs).locator(".search-bar input").fill("HIDDEN-BELL");
+  const result = pane(local).locator(".search-result");
+  await result.getByText("1/1").waitFor();
+  await ssh.locator(".tab-name").click();
+  await logs.locator(".tab-close").click();
+  await result.getByText("없음").waitFor();
+  assert.equal(new URL(page.url()).hash, "#demo/shell");
+  await pane(local).locator(".search-bar input").press("Escape");
+  console.log("hidden unread and BEL survive tab selection, unfocused search refreshes on close OK");
+
   await ssh.locator(".tab-name").dblclick();
   await page.setViewportSize({width: 899, height: 760});
   await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
@@ -220,10 +245,50 @@ async function check(page) {
   await page.locator('button[data-theme="light"]').click();
   for (let i = 0; i < 3; i++) {
     await pane(ssh).locator(".pane-split-btn").click();
-    await guide(ssh, "right").click();
+    await guide(ssh, "right").hover();
+    await pane(ssh).locator('.pane-guide[data-preview="right"]').waitFor();
+    assert.ok(await guide(ssh, "right").evaluate(el => document.activeElement === el));
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator(".pane-group.columns").count(), i + 1);
   }
   assert.ok(await all.evaluateAll(els => els.length === 4 && els.every(el => el.clientWidth >= 130)));
+  const narrow = pane(ssh);
+  assert.ok(await ssh.locator(".tab-name").evaluate(el => el.clientWidth >= el.scrollWidth && el.clientWidth > 20));
+  await narrow.locator(".pane-search-btn").click();
+  const search = narrow.locator(".search-bar");
+  await search.locator("input").fill("REMOTE");
+  assert.ok(await search.evaluate(el => {
+    const input = el.querySelector("input");
+    const style = getComputedStyle(input);
+    const textWidth = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    const box = el.getBoundingClientRect();
+    return textWidth > 60 && el.scrollWidth <= el.clientWidth && [...el.querySelectorAll("button")].every(btn => {
+      const r = btn.getBoundingClientRect();
+      return r.left >= box.left && r.right <= box.right && r.bottom <= box.bottom;
+    });
+  }));
   await shot("four-narrow");
+  await search.locator("button").last().click();
+  assert.ok(await search.isHidden());
+  const rootBar = page.locator("#panes > .pane-group > .splitter");
+  const measure = () => rootBar.evaluate(bar => {
+    const parent = bar.parentElement.getBoundingClientRect();
+    const rect = bar.getBoundingClientRect();
+    const actual = (rect.left - parent.left) / (parent.width - rect.width);
+    const aria = key => Number(bar.getAttribute("aria-value" + key)) / 100;
+    return {actual, min: aria("min"), now: aria("now"), max: aria("max"),
+      saved: Number(localStorage.getItem("wterm.split.ratio"))};
+  });
+  const before = await measure();
+  assert.ok(before.min > 0.69 && before.max < 0.78 && Math.abs(before.now - before.actual) < 0.002);
+  await rootBar.press("ArrowRight");
+  const after = await measure();
+  assert.ok(Math.abs(after.actual - before.actual - 0.05) < 0.002);
+  assert.ok(Math.abs(after.now - after.actual) < 0.002 && Math.abs(after.saved - after.actual) < 0.002);
+  await rootBar.press("ArrowRight");
+  const limit = await measure();
+  assert.ok(Math.abs(limit.actual - limit.max) < 0.002 && Math.abs(limit.saved - limit.max) < 0.002);
+  console.log("pointer preview and Enter, four narrow tab labels, search and splitter bounds OK");
   await pane(ssh).locator(".pane-merge-btn").click();
   if (BROWSER === "chromium") {
     await page.setViewportSize({width: 1200, height: 760});

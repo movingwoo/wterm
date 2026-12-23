@@ -115,7 +115,10 @@ export function createPaneDock({ root, panes, enabled, place }) {
         if (e.pointerId === dragging.pointerId) commit(hit(e));
       }, options);
     } else {
-      window.addEventListener("pointermove", e => preview(e.target), options);
+      // 버튼 모드의 미리보기와 Enter 대상은 항상 같은 버튼이다.
+      window.addEventListener("pointermove", e => {
+        if (choices.has(e.target)) e.target.focus({ preventScroll: true });
+      }, options);
       buttons[0].focus({ preventScroll: true });
     }
   }

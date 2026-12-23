@@ -3,16 +3,50 @@
 export const MAX_PANES = 4;
 
 const storageKey = "wterm.split.ratio";
+const minRatio = 0.2, maxRatio = 0.8;
 
 export function initialRatio(pane) {
   if (pane.el.parentElement.classList.contains("pane-group")) return 0.5;
   try {
     const value = Number(localStorage.getItem(storageKey));
-    if (value >= 0.2 && value <= 0.8) return value;
+    if (value >= minRatio && value <= maxRatio) return value;
   } catch {
     // 저장소가 막혀 있어도 이번 세션에서 끌어 쓰는 것은 그대로 동작한다.
   }
   return 0.5;
+}
+
+// --split-ratio는 넓은 화면에서의 희망값이다. 중첩된 창의 최소 크기가
+// 적용된 뒤 실제 위치와 움직일 수 있는 범위는 조절 막대마다 다르다.
+function measure(bar) {
+  const group = bar.parentElement;
+  const columns = group.classList.contains("columns");
+  const box = group.getBoundingClientRect();
+  const handle = bar.getBoundingClientRect();
+  const gap = columns ? handle.width : handle.height;
+  const start = columns ? box.left : box.top;
+  const size = (columns ? box.width : box.height) - gap;
+  if (size <= 0) return null;
+  const style = getComputedStyle(group);
+  const number = name => parseFloat(style.getPropertyValue(name));
+  const first = number("--first"), last = number("--last");
+  const unit = Math.min(number("--minimum") / size, number("--usable-fraction") / (first + last));
+  const min = Math.max(minRatio, first * unit);
+  const max = Math.min(maxRatio, 1 - last * unit);
+  const position = ((columns ? handle.left : handle.top) - start) / size;
+  return { min, max, position, size, origin: start + gap / 2 };
+}
+
+const percent = ratio => String(Math.round(ratio * 1000) / 10);
+
+export function syncSplitters(root) {
+  for (const bar of root.querySelectorAll(".splitter")) {
+    const bounds = measure(bar);
+    if (!bounds) continue;
+    bar.setAttribute("aria-valuemin", percent(bounds.min));
+    bar.setAttribute("aria-valuemax", percent(bounds.max));
+    bar.setAttribute("aria-valuenow", percent(bounds.position));
+  }
 }
 
 function addSplitter(group, horizontal, initial, scheduleFit) {
@@ -22,26 +56,23 @@ function addSplitter(group, horizontal, initial, scheduleFit) {
   bar.setAttribute("role", "separator");
   bar.setAttribute("aria-orientation", horizontal ? "vertical" : "horizontal");
   bar.setAttribute("aria-label", horizontal ? "창 너비 조절" : "창 높이 조절");
-  bar.setAttribute("aria-valuemin", "20");
-  bar.setAttribute("aria-valuemax", "80");
+  group.style.setProperty("--split-ratio", String(initial));
 
-  let ratio = initial;
-  function setRatio(value) {
+  function setRatio(value, bounds) {
     // 0에 가까워지면 fit이 최소 2열로 잘려 PTY가 그 값으로 줄어든다.
-    ratio = Math.min(0.8, Math.max(0.2, value));
+    const ratio = Math.min(bounds.max, Math.max(bounds.min, value));
     group.style.setProperty("--split-ratio", String(ratio));
-    bar.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+    bar.setAttribute("aria-valuenow", percent(ratio));
     scheduleFit();
   }
   function save() {
     if (!horizontal || group.parentElement?.classList.contains("pane-group")) return;
     try {
-      localStorage.setItem(storageKey, String(ratio));
+      localStorage.setItem(storageKey, group.style.getPropertyValue("--split-ratio"));
     } catch {
       /* 저장소가 막혀 있어도 이번 세션 동안은 유지된다 */
     }
   }
-  setRatio(ratio);
 
   bar.addEventListener("pointerdown", down => {
     if (!down.isPrimary || down.button !== 0) return;
@@ -57,11 +88,10 @@ function addSplitter(group, horizontal, initial, scheduleFit) {
     }
     bar.addEventListener("pointermove", e => {
       if (e.pointerId !== pointerId) return;
-      const box = group.getBoundingClientRect();
-      const size = horizontal ? box.width : box.height;
-      const offset = horizontal ? e.clientX - box.left : e.clientY - box.top;
-      const gap = horizontal ? bar.offsetWidth : bar.offsetHeight;
-      if (size > gap) setRatio((offset - gap / 2) / (size - gap));
+      const bounds = measure(bar);
+      if (!bounds) return;
+      const coordinate = horizontal ? e.clientX : e.clientY;
+      setRatio((coordinate - bounds.origin) / bounds.size, bounds);
     }, options);
     for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
       bar.addEventListener(type, finish, options);
@@ -71,7 +101,9 @@ function addSplitter(group, horizontal, initial, scheduleFit) {
     const keys = horizontal ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
     if (!keys.includes(e.key) || e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
-    setRatio(ratio + (e.key === keys[0] ? -0.05 : 0.05));
+    const bounds = measure(bar);
+    if (!bounds) return;
+    setRatio(bounds.position + (e.key === keys[0] ? -0.05 : 0.05), bounds);
     save();
   });
   return bar;
