@@ -1,7 +1,7 @@
 """W-Term: SSH·SFTP·로컬 셸 웹 서버.
 
-실행: .venv/bin/uvicorn server.main:app --host <host> --port <port>
-또는: .venv/bin/python -m server  (projects.json의 host/port 사용)
+./start.sh로 시작한다. 서버는 projects.json에 따라 HTTP 또는 유닉스 소켓으로
+요청을 받고, 원격 접속을 위한 HTTPS는 앞단 웹서버에서 처리한다.
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import os
 import signal
 import socket
 import sqlite3
-import ssl
 import time
 from contextlib import asynccontextmanager, suppress
 from logging.handlers import TimedRotatingFileHandler
@@ -87,9 +86,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 # 엘리먼트를 만드는 것이 우리 코드가 아니라 xterm.js라 nonce를 붙일 수 없다.
 # 스타일 주입만으로는 명령 실행에 이르지 못하므로 여기서 멈춘다.
 #
-# HSTS는 넣지 않는다. tls_enabled면 평문 리스너 자체가 없어 강등당할 대상이
-# 없고, 남는 위협(그 호스트명을 사칭하는 중간자)은 이미 테일넷 안에 들어와 있어야
-# 성립한다. 얻는 것에 비해 브라우저에 오래 남는 부작용이 크다.
+# 외부 HTTPS와 HSTS 정책은 앞단 웹서버가 관리한다.
 SECURITY_HEADERS = {
     "Content-Security-Policy": "; ".join(
         (
@@ -178,7 +175,6 @@ def _is_secure(conn) -> bool:
     """이 요청이 https/wss로 들어왔는지. Request와 WebSocket 둘 다 받는다.
     쿠키의 Secure 플래그와 아래 Origin 스킴 검사가 같은 판정을 쓴다.
 
-    - 서버가 직접 TLS를 종단하면 평문으로 들어올 길 자체가 없다.
     - uds 구성은 앞단 프록시가 TLS를 담당하는 형태다. 그런데 유닉스 소켓에는
       클라이언트 주소가 없어(scope["client"]가 None — 확인함) uvicorn의
       forwarded_allow_ips 판정이 **항상** 실패하고, X-Forwarded-Proto가 무시된
@@ -194,8 +190,6 @@ def _is_secure(conn) -> bool:
     """
     if config.uds:
         return conn.headers.get("x-forwarded-proto", "https").lower() in ("https", "wss")
-    if config.tls_enabled:
-        return True
     return conn.url.scheme in ("https", "wss")
 
 
@@ -579,63 +573,14 @@ async def terminal_ws(
         )
 
 
-# ── TLS (projects.json에 tls_certfile/tls_keyfile이 둘 다 있을 때만) ────
-#
-# 이 서버는 인증서를 발급하지 않는다. 파일을 읽기만 하고, 갱신은 acme.sh 같은
-# 외부 클라이언트가 담당한다(scripts/cert-setup.sh 참고). 갱신 직후 SIGHUP을
-# 받으면 같은 SSLContext에 인증서만 다시 물려서 재시작 없이 반영한다 —
-# PTY 세션이 서버 프로세스에 붙어 있어 재시작하면 전부 죽기 때문이다.
-
-_tls_log = logging.getLogger("wterm.tls")
-# 루트는 ERROR로 잠겨 있지만(setup_logging 참조), 인증서 리로드는 60일에 한 번
-# 일어나는 데다 성공 기록이 남아야 점검이 된다. 자식 로거에 자체 레벨을 주면
-# 전파 시 상위 "로거의 레벨"은 다시 보지 않고 핸들러만 타므로 INFO가 통과한다.
-# 성공을 ERROR로 남기면 로그만 보고 장애로 오해하게 된다.
-_tls_log.setLevel(logging.INFO)
-_ssl_ctx: ssl.SSLContext | None = None
-
-
-def _load_cert(ctx: ssl.SSLContext) -> None:
-    ctx.load_cert_chain(config.tls_certfile, config.tls_keyfile)
-
-
-def _on_sighup(signum, frame) -> None:
-    """인증서 갱신 알림. 기존 연결은 유지되고 새 연결부터 새 인증서를 쓴다."""
-    if _ssl_ctx is None:
-        return
-    try:
-        _load_cert(_ssl_ctx)
-        _tls_log.info("인증서를 다시 읽었습니다: %s", config.tls_certfile)
-    except Exception:
-        # 새 파일이 깨져 있어도 기존 컨텍스트는 온전하므로 서비스는 계속된다.
-        # 개인키 경로가 예외 문자열에 섞여 로그로 나가지 않게 상세값은 남기지 않는다.
-        _tls_log.error("인증서 리로드 실패, 기존 인증서를 유지합니다")
-
-
-def _setup_tls():
-    """SSLContext를 만들어 보관하고 SIGHUP 훅을 건 뒤, uvicorn에 넘길 팩토리를 반환."""
-    global _ssl_ctx
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-    try:
-        _load_cert(ctx)
-    except Exception:
-        # 기동은 실패시키되 ssl 예외가 개인키 경로를 출력하지 않게 경계를 정리한다.
-        raise RuntimeError("TLS 인증서/개인키를 읽지 못했습니다") from None
-    _ssl_ctx = ctx
-    # uvicorn이 가로채는 시그널은 SIGINT/SIGTERM뿐이라 SIGHUP 핸들러는 살아남는다.
-    signal.signal(signal.SIGHUP, _on_sighup)
-    return lambda cfg, default_factory: ctx
-
-
 # ── PID 파일 ────────────────────────────────────────────────────────
 #
 # 서버가 직접 쓴다. start.sh(백그라운드 기동)와 launchd(포그라운드 기동) 어느
-# 쪽으로 띄워도 같은 파일이 나와야 stop.sh와 인증서 --reloadcmd가 동작한다.
+# 쪽으로 띄워도 같은 파일이 나와야 stop.sh가 올바른 서버를 종료할 수 있다.
 #
 # 동시에 이 파일이 "서버는 하나"라는 잠금이기도 하다. 예전에는 pid를 무조건
 # 덮어썼는데, 그러면 다른 포트로 두 번째 서버가 뜨는 순간 첫 번째의 pid가 파일에서
-# 사라져 stop.sh도 인증서 리로드도 그 프로세스에 영원히 닿지 못했다. 같은 포트면
+# 사라져 stop.sh로 그 프로세스를 종료할 수 없었다. 같은 포트면
 # 바인딩 실패로 두 번째가 죽지만 포트가 다르면 둘 다 정상 기동하므로, 포트 충돌에
 # 기대지 않고 여기서 직접 막는다.
 #
@@ -649,7 +594,7 @@ _pid_fd: int | None = None
 EXIT_ALREADY_RUNNING = 3
 
 _pid_log = logging.getLogger("wterm.pid")
-_pid_log.setLevel(logging.INFO)  # 루트가 ERROR로 잠겨 있다 — _tls_log 쪽 주석 참조
+_pid_log.setLevel(logging.INFO)  # 루트 로거의 기본 레벨은 ERROR다.
 
 
 def _claim_pid_file() -> None:
@@ -760,14 +705,12 @@ def setup_logging() -> None:
 # ── 비밀 파일 권한 ──────────────────────────────────────────────────
 #
 # projects.json에는 argon2 해시가 들어 있고, 그건 오프라인 크래킹 대상이다.
-# logs/는 기동할 때마다 700으로 조이면서(setup_logging) 정작 설정 파일은 보지
-# 않았다 — 점검이 scripts/cert-status.sh에만 있는데 그건 TLS를 쓰지 않으면
-# 실행할 이유가 없는 스크립트다.
+# 로그 디렉터리와 함께 설정 파일의 접근 권한도 기동 시 확인한다.
 #
 # 경고만 하고 chmod는 하지 않는다. 배포 설정의 권한을 서버가 말없이 바꾸는 것은
 # 다른 종류의 사고를 만든다 (앞단 프록시나 배포 도구가 그 파일을 읽고 있을 수 있다).
 _config_log = logging.getLogger("wterm.config")
-_config_log.setLevel(logging.INFO)  # 루트가 ERROR로 잠겨 있다 — _tls_log 주석 참조
+_config_log.setLevel(logging.INFO)  # 루트 로거의 기본 레벨은 ERROR다.
 
 
 def _warn_on_config_permissions() -> None:
@@ -800,7 +743,7 @@ BIND_WAIT_SECONDS = 180.0
 BIND_WAIT_INTERVAL = 2.0
 
 _bind_log = logging.getLogger("wterm.bind")
-_bind_log.setLevel(logging.INFO)  # 루트가 ERROR로 잠겨 있다 — _tls_log 쪽 주석 참조
+_bind_log.setLevel(logging.INFO)  # 루트 로거의 기본 레벨은 ERROR다.
 
 
 def _host_address_ready(host: str) -> bool:
@@ -861,7 +804,6 @@ def main() -> None:
     _audit(
         "server-start", pid=os.getpid(),
         listen=config.uds or f"{config.host}:{config.port}",
-        tls=config.tls_enabled and not config.uds,
         auth=config.password_hash is not None,
     )
     # uvicorn이 serve() 진입 시 이 핸들러를 저장했다가 종료 직전에 복원하고
@@ -873,8 +815,7 @@ def main() -> None:
         _wait_for_host_address(config.host)
     # log_config=None: uvicorn 자체 로깅 설정을 끄고 위 root 로거로 전파시킴.
     # 구현 선택을 auto에 맡기면 설치된 extra와 uvicorn 릴리즈에 따라 이벤트 루프나
-    # HTTP/WS 프로토콜이 조용히 바뀐다. macOS에서 그 조합의 TLS WSS 업그레이드가
-    # 간헐적으로 멎은 적이 있으므로 CI와 운영이 검증한 조합을 명시한다.
+    # HTTP/WS 프로토콜이 바뀌므로 CI와 운영이 검증한 조합을 명시한다.
     kwargs = {
         "log_config": None,
         "access_log": False,
@@ -883,19 +824,14 @@ def main() -> None:
         "ws": "websockets-sansio",
     }
     if config.uds:
-        if config.tls_enabled:
-            # UDS는 앞단 프록시가 TLS를 담당하는 구성이므로 여기서 겹칠 이유가 없다.
-            _tls_log.error("uds 사용 중이라 tls_certfile/tls_keyfile을 무시합니다")
         uds_path = Path(config.uds)
         uds_path.parent.mkdir(parents=True, exist_ok=True)
         if uds_path.exists():
-            # 이전 비정상 종료로 남은 소켓 파일. 싱글턴은 run.sh의 PID 파일이
+            # 이전 비정상 종료로 남은 소켓 파일. 싱글턴은 서버가 점유한 PID 파일이
             # 보장하므로 여기서 지워도 안전하다.
             uds_path.unlink()
         uvicorn.run(app, uds=str(uds_path), **kwargs)
     else:
-        if config.tls_enabled:
-            kwargs["ssl_context_factory"] = _setup_tls()
         uvicorn.run(app, host=config.host, port=config.port, **kwargs)
 
 

@@ -31,7 +31,6 @@ def test_defaults(load):
     assert cfg.uds is None
     assert cfg.password_hash is None  # 인증 비활성화
     assert cfg.allowed_origins == []
-    assert cfg.tls_enabled is False
 
 
 def test_local_project_must_exist(load, tmp_path):
@@ -108,15 +107,26 @@ def test_invalid_project_runtime_config_fails_loudly(load, tmp_path, runtime):
         load({"projects": [project]})
 
 
-def test_tls_needs_both_files(load):
-    """한쪽만 있으면 평문으로 폴백하지 않고 기동 자체를 거부한다."""
-    with pytest.raises(ValueError, match="함께 지정"):
-        load({"tls_certfile": "/tmp/full.pem"})
-
-
-def test_tls_enabled_with_both(load):
-    cfg = load({"tls_certfile": "/tmp/full.pem", "tls_keyfile": "/tmp/key.pem"})
-    assert cfg.tls_enabled is True
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"tls_certfile": "/private/chain.pem"},
+        {"tls_keyfile": "/private/secret.key"},
+        {"tls_certfile": "/private/chain.pem", "tls_keyfile": "/private/secret.key"},
+        {
+            "tls_certfile": "/private/chain.pem",
+            "tls_keyfile": "/private/secret.key",
+            "host": "192.0.2.10",
+            "password_hash": VALID_HASH,
+            "allow_insecure_tcp": True,
+        },
+        {"tls_certfile": None, "tls_keyfile": None, "uds": "/tmp/wterm.sock"},
+    ],
+)
+def test_retired_https_settings_fail_closed(load, settings):
+    with pytest.raises(ValueError, match="리버스 프록시") as exc:
+        load(settings)
+    assert "/private/" not in str(exc.value)
 
 
 def test_allowed_origins_normalized(load):
@@ -207,32 +217,22 @@ def test_password_hash_must_be_supported_argon2id(load, password_hash):
         load({"password_hash": password_hash})
 
 
-def test_non_loopback_tcp_requires_auth_and_encryption_or_explicit_override(load):
-    with pytest.raises(ValueError, match="인증"):
-        load({"host": "0.0.0.0"})
+@pytest.mark.parametrize("password_hash", [None, VALID_HASH])
+def test_non_loopback_http_requires_explicit_override(load, password_hash):
+    raw = {"host": "192.0.2.10", "password_hash": password_hash}
     with pytest.raises(ValueError, match="평문"):
-        load({"host": "192.0.2.10", "password_hash": VALID_HASH})
-
-    cfg = load({"host": "0.0.0.0", "allow_insecure_tcp": True})
-    assert cfg.allow_insecure_tcp is True
+        load(raw)
+    assert load({**raw, "allow_insecure_tcp": True}).allow_insecure_tcp
 
 
-def test_uds_and_authenticated_tls_non_loopback_remain_valid(load):
+def test_uds_allows_unused_non_loopback_host(load):
     assert load({"host": "0.0.0.0", "uds": "/tmp/wterm.sock"}).uds
-    cfg = load({
-        "host": "0.0.0.0",
-        "password_hash": VALID_HASH,
-        "tls_certfile": "/secret/cert.pem",
-        "tls_keyfile": "/secret/key.pem",
-    })
-    assert cfg.tls_enabled
 
 
 @pytest.mark.parametrize(
     ("raw", "secret"),
     [
         ({"password_hash": "$argon2id$credential-material"}, "credential-material"),
-        ({"tls_keyfile": "/secret/private-name.key"}, "/secret/private-name.key"),
         (
             {
                 "projects": [{
@@ -260,7 +260,7 @@ def test_config_errors_do_not_echo_secret_values(load, raw, secret):
 
 
 def test_example_config_is_valid_json_and_schema(load):
-    """README가 가리키는 예시 파일이 JSON뿐 아니라 실제 스키마도 통과해야 한다."""
+    """설정 문서의 예시 파일이 JSON뿐 아니라 실제 스키마도 통과해야 한다."""
     from server.config import CONFIG_PATH
 
     example = CONFIG_PATH.parent / "projects.example.json"

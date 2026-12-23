@@ -6,7 +6,7 @@ import하지 않는 이유는 두 가지다:
 1. `server/main.py`는 import 시점에 저장소 루트의 `projects.json`을 읽고,
    `logs/wterm.pid`를 실제 경로로 잡는다. 개발 머신에서 테스트를 돌릴 때
    운영 설정을 건드리거나 실행 중인 서버의 pid 파일과 충돌하면 안 된다.
-2. pid 잠금, SIGTERM→종료코드 0, SIGHUP 인증서 리로드처럼 이 프로젝트에서
+2. pid 잠금, SIGTERM 정상 종료, 유닉스 소켓 기동처럼 이 프로젝트에서
    실제로 깨졌던 것들은 전부 프로세스 수준 동작이라 진짜로 띄워야 검증된다.
 
 사본은 세션당 한 번 만들고, 테스트마다 `projects.json`을 새로 쓴 뒤 서버를
@@ -71,12 +71,11 @@ class ServerHandle:
     host: str
     port: int
     out_path: Path
-    tls: bool = False
     _clients: list[httpx.Client] = field(default_factory=list)
 
     @property
     def base_url(self) -> str:
-        return f"{'https' if self.tls else 'http'}://{self.host}:{self.port}"
+        return f"http://{self.host}:{self.port}"
 
     @property
     def origin(self) -> str:
@@ -88,22 +87,20 @@ class ServerHandle:
 
     @property
     def ws_url(self) -> str:
-        return f"{'wss' if self.tls else 'ws'}://{self.host}:{self.port}"
+        return f"ws://{self.host}:{self.port}"
 
     def client(self, **kwargs) -> httpx.Client:
         """이 서버를 가리키는 httpx 클라이언트. Origin은 기본으로 붙여 둔다."""
         kwargs.setdefault("base_url", self.base_url)
         kwargs.setdefault("headers", {"Origin": self.origin})
         kwargs.setdefault("timeout", 10.0)
-        if self.tls:
-            kwargs.setdefault("verify", False)
         c = httpx.Client(**kwargs)
         self._clients.append(c)
         return c
 
     def login(self, password: str = PASSWORD) -> str:
         """로그인해서 세션 토큰을 얻는다."""
-        with httpx.Client(verify=False, timeout=10.0) as c:
+        with httpx.Client(timeout=10.0) as c:
             r = c.post(
                 f"{self.base_url}/api/login",
                 json={"password": password},
@@ -231,7 +228,6 @@ def _spawn(
         host=cfg["host"],
         port=cfg["port"],
         out_path=out_path,
-        tls=bool(cfg.get("tls_certfile") and cfg.get("tls_keyfile")),
     )
 
 
@@ -255,7 +251,7 @@ def wait_for_uds(h: ServerHandle, sock: Path, timeout: float = STARTUP_TIMEOUT) 
 def _wait_ready(h: ServerHandle) -> None:
     """pid 파일과 HTTP 응답이 모두 확인될 때까지 기다린다."""
     deadline = time.monotonic() + STARTUP_TIMEOUT
-    with httpx.Client(verify=False, timeout=2.0) as c:
+    with httpx.Client(timeout=2.0) as c:
         while time.monotonic() < deadline:
             rc = h.proc.poll()
             if rc is not None:

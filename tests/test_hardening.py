@@ -116,10 +116,8 @@ def test_csp_keeps_scripts_strict_but_lets_xterm_inject_style(start_server):
 def test_warns_when_config_is_readable_by_others(start_server, repo_copy):
     """projects.json에는 argon2 해시가 들어 있고 그건 오프라인 크래킹 대상이다.
 
-    logs/는 기동할 때마다 700으로 조이면서 정작 설정 파일은 보지 않았다 —
-    점검이 scripts/cert-status.sh에만 있는데 그건 TLS를 안 쓰면 실행할 이유가
-    없는 스크립트다. 경고만 하고 chmod하지는 않는다: 배포 설정의 권한을 서버가
-    말없이 바꾸는 것은 다른 종류의 사고를 만든다.
+    서버는 시작할 때 다른 사용자가 설정 파일을 읽을 수 있으면 경고한다.
+    배포 도구도 이 파일에 접근할 수 있으므로 서버가 권한을 임의로 바꾸지 않는다.
     """
     cfg = repo_copy / "projects.json"
     # start_server는 내용만 덮어쓰므로(권한은 그대로) 기동 전에 여기서 정해둔다.

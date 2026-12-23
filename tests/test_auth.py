@@ -10,7 +10,8 @@ import time
 
 import httpx
 import pytest
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.sync.client import connect, unix_connect
 
 from conftest import PASSWORD, free_port, wait_for_uds
 from test_ws import RECV_TIMEOUT, end_shell, recv_until, send_line, status_message, ws_connect
@@ -201,6 +202,45 @@ def test_allowed_origins_overrides_host_rule(start_server):
         ).status_code == 403
 
 
+def test_https_proxy_enforces_secure_cookie_and_origin(start_server):
+    """루프백 프록시가 전달한 스킴을 HTTP와 WebSocket에 동일하게 적용한다."""
+    h = start_server(env={"FORWARDED_ALLOW_IPS": "127.0.0.1"})
+    secure_origin = f"https://{h.host}:{h.port}"
+    forwarded = {"X-Forwarded-Proto": "https"}
+    client = h.client(headers=forwarded)
+    bad = client.post("/api/login", json={"password": PASSWORD}, headers={"Origin": h.origin})
+    assert bad.status_code == 403
+    assert "set-cookie" not in bad.headers
+    login = client.post(
+        "/api/login", json={"password": PASSWORD}, headers={"Origin": secure_origin}
+    )
+    assert login.status_code == 200
+    assert "secure" in login.headers["set-cookie"].lower()
+
+    # 브라우저는 HTTPS 출처에서 받은 쿠키를 프록시에 보내고 프록시는 그대로 전달한다.
+    headers = {**forwarded, "Cookie": "wterm_token=" + login.cookies["wterm_token"]}
+    for path in ("/ws/demo", "/api/projects/ws", "/api/sftp/ws?project=demo"):
+        with pytest.raises(InvalidStatus) as denied:
+            with connect(h.ws_url + path, origin=h.origin, additional_headers=headers, proxy=None):
+                pytest.fail("평문 출처로 소켓이 열렸다")
+        assert denied.value.response.status_code == 403
+
+    with connect(
+        h.ws_url + "/ws/demo", origin=secure_origin, additional_headers=headers, proxy=None,
+    ) as ws:
+        assert "셸" in status_message(ws)
+        end_shell(ws)
+
+
+def test_untrusted_forwarded_scheme_is_ignored(start_server):
+    h = start_server(env={"FORWARDED_ALLOW_IPS": "192.0.2.10"})
+    result = h.client().post(
+        "/api/login", json={"password": PASSWORD}, headers={"X-Forwarded-Proto": "https"},
+    )
+    assert result.status_code == 200
+    assert "secure" not in result.headers["set-cookie"].lower()
+
+
 def test_uds_cookie_stays_secure_unless_proxy_says_plaintext(
     start_server, short_tmp_dir
 ):
@@ -224,6 +264,13 @@ def test_uds_cookie_stays_secure_unless_proxy_says_plaintext(
         )
         assert r.status_code == 200, r.text
         assert "secure" in r.headers["set-cookie"].lower()
+
+        with unix_connect(
+            str(sock), "ws://wterm.local/ws/demo", origin="https://wterm.local",
+            additional_headers={"Cookie": "wterm_token=" + r.cookies["wterm_token"]},
+        ) as ws:
+            assert "셸" in status_message(ws)
+            end_shell(ws)
 
         # 같은 이유로 평문 오리진도 이 구성에서는 통과하면 안 된다.
         assert c.post(

@@ -3,8 +3,7 @@
 AGENTS.md "Process lifecycle"의 두 가지를 지킨다:
 
 - pid 파일은 "서버는 하나"라는 잠금이다. 두 번째 서버는 pid를 덮어쓰는 대신
-  기동을 거부해야 한다. 덮어쓰던 시절에는 첫 번째 서버가 stop.sh와 인증서
-  리로드 양쪽에서 영영 닿지 않는 상태가 됐다.
+  기동을 거부해야 한다. 덮어쓰던 시절에는 stop.sh가 첫 번째 서버를 찾을 수 없었다.
 - SIGTERM 종료는 **종료 코드 0**이어야 한다. 시그널로 죽으면 감시자가 크래시로
   보고 stop.sh로 내린 서버를 즉시 되살린다.
 """
@@ -130,3 +129,15 @@ def test_waits_for_bind_address_instead_of_dying(start_server):
     # 기다리는 동안에도 stop.sh는 그대로 통해야 한다 (시그널 핸들러가 먼저 걸린다).
     assert h.stop(signal.SIGTERM) == 0
     assert not h.pid_file.exists()
+
+
+def test_retired_https_config_stops_before_binding(start_server):
+    """기존 배포 설정을 그대로 쓴 경우 루프백에서도 평문 서버를 띄우면 안 된다."""
+    h = start_server(
+        wait=False, tls_certfile="/private/old-chain.pem", tls_keyfile="/private/old-key.pem"
+    )
+    assert h.proc.wait(timeout=30) != 0
+    assert not h.pid_file.exists()
+    output = h.output()
+    assert "리버스 프록시" in output
+    assert "old-chain.pem" not in output and "old-key.pem" not in output

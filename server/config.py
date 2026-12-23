@@ -9,8 +9,6 @@ projects.json 예시:
   "idle_seconds": 0,
   "password_hash": null,
   "allowed_origins": ["https://wterm.example.com:8443"],
-  "tls_certfile": "/Users/me/.wterm/fullchain.pem",
-  "tls_keyfile": "/Users/me/.wterm/key.pem",
   "projects": [
     {
       "name": "wterm",
@@ -44,10 +42,8 @@ https의 netloc이 같아 호스트만 봐서는 평문 오리진이 통과한�
 Host를 바꿔 쓰는 등 그 규칙이 안 맞는 구성에서만 접속에 쓰는 오리진을 스킴/포트까지
 포함해 명시한다 (예: "https://wterm.example.com:8443").
 
-"tls_certfile"/"tls_keyfile"이 둘 다 있으면 앞단 리버스 프록시 없이 서버가 직접
-HTTPS로 리슨한다 (uds 사용 시에는 무시됨). 인증서를 발급/갱신하는 것은 이 서버의
-역할이 아니다 — 파일을 읽기만 하며, 갱신 후 SIGHUP을 받으면 재시작 없이 다시
-읽는다. 발급은 scripts/cert-setup.sh 참고.
+다른 기기에서 접속할 때는 앞단 웹서버에서 HTTPS를 처리하고 W-Term은
+루프백 HTTP 또는 유닉스 도메인 소켓으로만 연결한다.
 """
 from __future__ import annotations
 
@@ -112,15 +108,9 @@ class Config:
     password_hash: str | None = None  # argon2id 해시. 없으면 인증 비활성화
     # 허용 오리진 화이트리스트. 비어 있으면 Origin 호스트 == Host 헤더로 판정한다.
     allowed_origins: list[str] = field(default_factory=list)
-    tls_certfile: str | None = None  # 풀체인 PEM. keyfile과 함께 있을 때만 HTTPS
-    tls_keyfile: str | None = None  # 개인키 PEM
     # loopback 밖의 무인증 또는 평문 TCP를 정말 의도한 경우에만 켜는 위험 승인.
     allow_insecure_tcp: bool = False
     projects: list[Project] = field(default_factory=list)
-
-    @property
-    def tls_enabled(self) -> bool:
-        return bool(self.tls_certfile and self.tls_keyfile)
 
     def find_project(self, name: str) -> Project | None:
         for p in self.projects:
@@ -261,10 +251,12 @@ def load_config() -> Config:
     uds = _optional_string(raw, "uds")
     password_hash = _password_hash(raw)
     allowed_origins = _allowed_origins(raw)
-    certfile = _optional_string(raw, "tls_certfile")
-    keyfile = _optional_string(raw, "tls_keyfile")
-    if bool(certfile) != bool(keyfile):
-        raise ValueError("tls_certfile과 tls_keyfile은 함께 지정해야 함")
+    # 기존 HTTPS 설치가 업데이트 후 같은 주소에서 평문으로 열리지 않도록 한다.
+    if "tls_certfile" in raw or "tls_keyfile" in raw:
+        raise ValueError(
+            "자체 HTTPS 지원이 종료되었습니다. 리버스 프록시와 루프백 또는 UDS를 설정한 뒤 "
+            "projects.json에서 tls_certfile과 tls_keyfile을 제거하세요. docs/reverse-proxy.md 참고"
+        )
     allow_insecure_tcp = raw.get("allow_insecure_tcp", False)
     if not isinstance(allow_insecure_tcp, bool):
         raise ValueError("allow_insecure_tcp는 bool이어야 함")
@@ -308,18 +300,11 @@ def load_config() -> Config:
             continue
         projects.append(Project(name=name, path=str(path), env=env))
 
-    tls_enabled = bool(certfile and keyfile)
     if uds is None and not _is_loopback_host(host) and not allow_insecure_tcp:
-        if password_hash is None:
-            raise ValueError(
-                "loopback 밖의 TCP bind에는 인증이 필요함; 위험을 감수하려면 "
-                "allow_insecure_tcp=true를 명시"
-            )
-        if not tls_enabled:
-            raise ValueError(
-                "loopback 밖의 평문 TCP bind는 거부됨; TLS/UDS를 쓰거나 위험을 "
-                "감수하려면 allow_insecure_tcp=true를 명시"
-            )
+        raise ValueError(
+            "loopback 밖의 평문 TCP bind는 비밀번호 인증과 관계없이 거부됩니다. "
+            "리버스 프록시와 루프백 또는 UDS를 사용하세요."
+        )
     return Config(
         host=host,
         port=port,
@@ -328,8 +313,6 @@ def load_config() -> Config:
         idle_seconds=idle_seconds,
         password_hash=password_hash,
         allowed_origins=allowed_origins,
-        tls_certfile=certfile,
-        tls_keyfile=keyfile,
         allow_insecure_tcp=allow_insecure_tcp,
         projects=projects,
     )

@@ -1,9 +1,10 @@
-# SSH·SFTP 동시 사용 검증
+# SSH·SFTP 동시 사용 검증 기록
 
-**판정 — 로컬 검증 통과.** 기존 원격 셸을 유지하면서 별도의 SFTP 파일 탭을 열 수 있었다.
-파일 전송 중에도 셸이 입력에 응답하고 창 크기 변경을 반영했다. 서버와 저장한 연결을
-분리한 이후의 검증은 [저장한 연결](connections.md)에 기록했다. 운영망 성능과 실제 서버의
-인증 설정은 추가 검증 대상이다.
+[전체 문서](README.md) · [현재 파일 전송 방법](connections.md#파일-전송) · [브라우저 검증 기록](verification.md)
+
+2026-12-22에 저장한 연결을 도입하기 전 버전으로 측정했다. 당시의 전용 CLI 기능은 이후 제거됐다.
+루프백 환경에서 파일 전송 중에도 셸이 입력에 응답하고 창 크기 변경을 반영했다.
+운영망 성능과 실제 서버의 인증 설정은 [배포 전 확인](release-checklist.md#배포-전-확인) 대상이다.
 
 ## 실험 환경
 
@@ -65,13 +66,8 @@
 첫 전송 실험 당시 pytest 156개가 통과했다. 이 중 6개는 SFTP 전용 테스트다. 터미널 검색 설정을
 조정한 뒤에는 프런트엔드·테마·SFTP 테스트 14개와 세 브라우저 검사를 다시 통과했다.
 
-테스트 의존성과 `requirements.txt`를 설치한 환경에서 실행한다. 통합 테스트에는
-일반 사용자 권한으로 실행할 수 있는 `sshd`, `ssh`, `ssh-keygen`이 필요하다.
-
-```bash
-.venv/bin/python -m pytest -q tests/test_sftp.py
-.venv/bin/python -m pytest -q
-```
+지금은 [개발 환경](development.md#기본-검사)을 준비한 뒤 `.venv/bin/python -m pytest -q tests/test_sftp.py`로
+SFTP 검사를 다시 실행할 수 있다.
 
 - 실제 원격 호스트에서는 비표준 포트, OpenSSH 별칭, 키와 호스트 키 검증, UTF-8 로케일을 확인한다.
   테스트용 SSH 서버에서 UTF-8 로케일이 없을 때 bash가 한글 입력을 손상시켜 임시 sshd에
