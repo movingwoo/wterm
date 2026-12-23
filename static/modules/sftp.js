@@ -16,6 +16,8 @@ const errors = {
   "not-file": "같은 이름의 폴더 또는 일반 파일이 아닌 항목이 있습니다.",
   rmdir: "폴더가 비어 있는지와 삭제 권한을 확인하세요.",
   invalid: "파일 이름이나 전송 크기를 확인하세요.",
+  "invalid-path": "이동할 원격 폴더 경로를 확인하세요.",
+  "directory-changed": "원격 폴더 경로가 바뀌어 작업을 중단했습니다. 목록을 다시 확인하세요.",
   truncated: "전송 도중 원본 파일 크기가 바뀌었습니다.",
   timeout: "응답 시간이 초과되었습니다.",
   "too-many": "폴더에 항목이 너무 많습니다.",
@@ -185,8 +187,8 @@ export function createFileBrowser(host, project, showLogin, status) {
     render(await send({ type: "list" }), failures);
   }
 
-  function navigate(name) {
-    run(async send => render(await send(name ? { type: "cd", name } : { type: "list" })));
+  function navigate(destination) {
+    run(async send => render(await send(destination ? { type: "cd", ...destination } : { type: "list" })));
   }
 
   function change(commands) {
@@ -196,7 +198,7 @@ export function createFileBrowser(host, project, showLogin, status) {
         try {
           await send(command);
         } catch (error) {
-          if (error.message === "connection") throw error;
+          if (error.message === "connection" || error.message === "directory-changed") throw error;
           failures.set(command.name, errorText(error));
         }
       }

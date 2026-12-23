@@ -198,6 +198,83 @@ def wait_clean(data):
         time.sleep(0.02)
 
 
+def test_sftp_typed_paths(remote):
+    server, data = remote
+    nested = data / "한글 폴더" / "sub"
+    nested.mkdir(parents=True)
+    (nested / "file").write_text("keep")
+    with ws_connect(server, URL, token=server.login()) as ws:
+        assert response(ws)["path"] == str(data)
+        for path, expected in [
+            ("한글 폴더/sub", nested),
+            ("../..", data),
+            (str(nested) + "/", nested),
+            (str(data), data),
+            ("~/" + str(nested.relative_to(Path.home())), nested),
+        ]:
+            result = request(ws, "cd", path=path)
+            assert result["path"] == str(expected)
+        for invalid in ["", " ", None, 0, "a\0b", "a\nb", "a\rb"]:
+            assert request(ws, "cd", path=invalid)["code"] == "invalid-path"
+        assert request(ws, "cd", path="..", name="file")["code"] == "invalid-path"
+        assert request(ws, "cd", name="../..")["code"] == "invalid"
+        for path in ["missing", "file"]:
+            assert request(ws, "cd", path=path)["type"] == "error"
+            assert request(ws, "list")["path"] == str(nested)
+        assert request(ws, "delete", name=str(nested / "file"), confirm=True, directory=False)["code"] == "invalid"
+        assert (nested / "file").read_text() == "keep"
+
+
+def test_replaced_directory_requires_review(remote):
+    server, data = remote
+    current, other, saved = (data / name for name in ("current", "other", "saved"))
+    for folder in (current, other):
+        folder.mkdir()
+        (folder / "item").write_text(folder.name)
+        (folder / "item").chmod(0o600)
+    with ws_connect(server, URL, token=server.login()) as ws:
+        response(ws)
+        assert request(ws, "cd", path="current")["path"] == str(current)
+        current.rename(saved)
+        current.symlink_to(other, target_is_directory=True)
+        for op, args in [
+            ("delete", dict(directory=False, confirm=True)),
+            ("chmod", dict(mode=0o777)),
+            ("rename", dict(new_name="renamed")),
+            ("mkdir", dict(name="created")),
+            ("put", dict(size=1, overwrite=True)),
+            ("get", {}),
+        ]:
+            result = request(ws, op, **{"name": "item", **args})
+            assert result == {"type": "error", "code": "directory-changed"}
+        assert request(ws, "list")["path"] == str(other)
+    for folder, content in ((other, "other"), (saved, "current")):
+        assert list(folder.iterdir()) == [folder / "item"]
+        assert (folder / "item").read_text() == content
+        assert (folder / "item").stat().st_mode & 0o777 == 0o600
+
+
+def test_upload_cannot_finish_or_cleanup_in_replaced_directory(remote):
+    server, data = remote
+    current, other, saved = (data / name for name in ("current", "other", "saved"))
+    current.mkdir()
+    other.mkdir()
+    (other / "item").write_text("keep")
+    with ws_connect(server, URL, token=server.login()) as ws:
+        response(ws)
+        assert request(ws, "cd", name="current")["path"] == str(current)
+        assert request(ws, "put", name="item", size=0, overwrite=True)["type"] == "ready"
+        part, = current.glob(".wterm-*.part")
+        decoy = other / part.name
+        decoy.write_text("other")
+        current.rename(saved)
+        current.symlink_to(other, target_is_directory=True)
+        ws.send(json.dumps({"type": "finish"}))
+        assert rejected(ws, 4411) == "directory-changed"
+    assert (other / "item").read_text() == "keep"
+    assert decoy.read_text() == "other"
+
+
 def test_file_management_and_metadata(remote):
     server, data = remote
     item = data / "관리 테스트.txt"

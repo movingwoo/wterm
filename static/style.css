@@ -798,16 +798,13 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
 .sftp .sftp-more { min-width: var(--file-control); font-size: 17px; padding-inline: 5px; }
 .sftp-path {
   min-width: 0;
+  min-height: var(--file-control);
   flex: 1;
+  color: var(--text);
   background: var(--bg-sunken);
   border: 1px solid var(--surface);
   border-radius: 6px;
   padding: 5px 8px;
-  white-space: pre;
-  overflow: hidden;
-  direction: rtl;
-  text-overflow: ellipsis;
-  text-align: left;
   font: 12px/16px Menlo, monospace;
 }
 .sftp-login { padding: 12px; }
@@ -1029,7 +1026,7 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
 @media (pointer: coarse), (max-width: 640px) {
   body.sidebar-collapsed .term-host.sftp { --file-gutter: 24px; }
   .term-host.sftp { --file-row: 44px; --file-check: 44px; --file-control: 44px; }
-  .sftp .sftp-rename, .sftp-dialog input:not([type=checkbox]) { font-size: 16px; }
+  .sftp-path, .sftp .sftp-rename, .sftp-dialog input:not([type=checkbox]) { font-size: 16px; }
   .sftp-footer { padding-bottom: max(3px, env(safe-area-inset-bottom)); }
 }
 

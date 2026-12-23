@@ -85,6 +85,25 @@ async function check(page) {
   await button(tools, "상위 폴더");
   await nameOf("report1.csv").waitFor();
   assert.equal(await list.locator(".chosen").count(), 0);
+  const location = tools.getByLabel("원격 폴더 경로");
+  const go = async value => {
+    await location.fill(value);
+    await location.press("Enter");
+    await ready();
+  };
+  await box("report1.csv").click();
+  await location.fill("nonempty");
+  await location.press("Escape");
+  assert.equal(await location.inputValue(), TEST_DIR);
+  await go("missing/folder");
+  assert.equal(await location.inputValue(), TEST_DIR);
+  assert.ok(await box("report1.csv").isChecked());
+  await go("nonempty/../새 폴더");
+  await footer.getByText("빈 폴더입니다.").waitFor();
+  assert.equal((await location.inputValue()).normalize(), remote("새 폴더").normalize());
+  await go(TEST_DIR);
+  assert.ok(!await box("report1.csv").isChecked());
+  console.log("typed SFTP paths, cancel, failed navigation and selection OK");
   await page.setViewportSize({width: 1920, height: 900});
   await list.getByText("소유자", {exact: true}).waitFor();
   await nameOf(long).click({button: "right"});
@@ -283,8 +302,37 @@ async function checkTransfers({page, list, tools, footer, queue, button, ready, 
   assert.ok(!fs.existsSync(remote("never")));
   console.log("file drop, one socket, current and pending cancel, cancel all, disconnect and cleanup OK");
 
+  // 창을 합칠 때 모달 상태를 잃은 확인창이 다른 폴더에 적용되면 안 된다.
+  fs.writeFileSync(remote("protected/existing.txt"), "child");
+  await nameOf("existing.txt").click();
+  await page.keyboard.press("Delete");
+  const confirm = page.locator(".sftp-dialog");
+  await confirm.waitFor();
+  const oldForm = await confirm.locator("form").elementHandle();
+  await page.setViewportSize({width: 899, height: 800});
+  await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+  if (await confirm.evaluate(el => el.matches(":modal"))) await button(confirm, "취소");
+  const address = tools.getByLabel("원격 폴더 경로");
+  await address.fill("protected");
+  await address.press("Enter");
+  await nameOf("child").waitFor();
+  assert.ok(await confirm.isHidden());
+  await oldForm.evaluate(form => form.dispatchEvent(new Event("submit", {cancelable: true})));
+  await ready();
+  assert.equal(read("existing.txt"), "approved");
+  assert.equal(read("protected/existing.txt"), "child");
+  await button(tools, "상위 폴더");
+  await ready();
+  console.log("changing folders invalidates pre-merge deletion confirmation OK");
+
   await page.locator('button[data-theme="dark"]').click();
   await page.setViewportSize({width: 390, height: 844});
+  await page.locator("#sidebar-scrim").click({position: {x: 370, y: 400}});
+  await address.fill("protected");
+  await address.press("Enter");
+  await nameOf("child").waitFor();
+  await button(tools, "상위 폴더");
+  await ready();
   await nameOf("existing.txt").click();
   assert.equal((await list.locator("tbody label").first().boundingBox()).height, 44);
   assert.ok(await tools.evaluate(el => el.scrollWidth <= el.clientWidth));

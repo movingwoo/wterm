@@ -62,6 +62,9 @@ This file contains the detailed architecture, protocol, operational assumptions,
   listing attributes for metadata. Scope remote changes to single names in the current
   directory, reject symlinks and require confirmation for each file or empty directory deleted.
   Never overwrite on rename or apply permission changes recursively.
+- Treat typed SFTP paths as navigation requests only. Keep the last successful listing's
+  canonical path separate from the input. Invalidate confirmations on navigation and
+  recheck the remote directory before mutations, including upload completion and cleanup.
 
 - Only `shell`, `ssh`, and `sftp` are valid saved methods. Local shells have no server reference. SSH and SFTP require a saved server. Schema version 2 converts existing CLI connections to local shells or SSH according to their server reference and removes the obsolete `start` field. Keep validation in the migration transaction so a failed upgrade preserves the old DB.
 - Use `<project>#shell` for the default local or SSH terminal (number 1). The project component is a legacy name or a stable saved ID. Additional terminals on a saved connection use `<id>#shell:<number>`. Each has its own transition lock. Hold the connection's `#shells` lock during the catalog recheck and spawn so edits cannot race a new session. Release it before replay or termination. SFTP uses a separate `#sftp` lock and one socket per file tab.

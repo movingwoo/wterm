@@ -90,7 +90,7 @@ function permissionEditor(form, item) {
   return octal;
 }
 
-export function createFileDialog(host, change) {
+export function createFileDialog(host, change, currentPath) {
   const dialog = element("dialog", "", "sftp-dialog");
   host.append(dialog);
   function close() {
@@ -102,7 +102,9 @@ export function createFileDialog(host, change) {
     close();
   };
 
-  function open(op, path, items) {
+  function open(op, items) {
+    if (dialog.open) close();
+    const path = currentPath();
     const form = element("form");
     const title = { mkdir: "새 폴더", delete: "삭제 확인", chmod: "속성" }[op];
     dialog.setAttribute("aria-label", title);
@@ -138,7 +140,11 @@ export function createFileDialog(host, change) {
     form.append(actions);
     form.onsubmit = event => {
       event.preventDefault();
-      if (submit.hidden) return;
+      if (submit.hidden || !dialog.contains(form)) return;
+      if (!dialog.open || !dialog.matches(":modal") || currentPath() !== path) {
+        close();
+        return;
+      }
       if (op === "mkdir" && !validName(field.value)) {
         field.setCustomValidity("경로 구분자 없이 새 폴더 이름을 입력하세요.");
         field.reportValidity();

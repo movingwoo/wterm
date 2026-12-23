@@ -4,10 +4,30 @@ const collator = new Intl.Collator("ko", { numeric: true });
 
 export function createFileList(host, { note, navigate, change, upload, download }) {
   const toolbar = element("div", "", "sftp-tools");
-  const path = element("div", "", "sftp-path");
-  const pathText = element("bdi");
-  pathText.dir = "ltr";
-  path.append(pathText);
+  // 입력 중인 경로와 서버가 마지막으로 확인한 폴더를 분리한다.
+  let cwd = "";
+  const path = element("input", "", "sftp-path");
+  path.setAttribute("aria-label", "원격 폴더 경로");
+  path.placeholder = "경로 입력 후 Enter";
+  path.autocomplete = "off";
+  path.autocapitalize = "off";
+  path.spellcheck = false;
+  path.enterKeyHint = "go";
+  function showPath() {
+    path.value = cwd;
+    path.title = cwd;
+    path.scrollLeft = path.scrollWidth;
+  }
+  path.onfocus = () => path.select();
+  path.onblur = showPath;
+  path.onkeydown = event => {
+    if (event.isComposing || event.keyCode === 229 || !["Enter", "Escape"].includes(event.key)) return;
+    event.preventDefault();
+    const value = path.value;
+    path.blur();
+    if (event.key === "Enter" && value.trim()) navigate({ path: value });
+    else list.focus({ preventScroll: true });
+  };
   const summary = element("small", "", "sftp-selected");
   const list = element("div", "", "sftp-list");
   list.tabIndex = 0;
@@ -25,7 +45,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
     picker.value = "";
     if (files.length) upload(files);
   };
-  const parent = button("상위 폴더", () => navigate(".."));
+  const parent = button("상위 폴더", () => navigate({ name: ".." }));
   const refresh = button("새로고침", () => navigate());
   const send = button("업로드", () => picker.click());
   const save = button("다운로드 (0)", () => download(selected().filter(item => !item.directory)), "sftp-save");
@@ -41,7 +61,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
   const menu = element("div", "", "sftp-menu");
   menu.hidden = true;
   host.append(menu);
-  const dialog = createFileDialog(host, change);
+  const dialog = createFileDialog(host, change, () => cwd);
   let menuEvents;
   let entries = [];
   let failures = new Map();
@@ -170,7 +190,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
       row.onclick = event => {
         if (editing || event.target === label) return;
         if (item.directory && name.contains(event.target) && !event.shiftKey && !event.ctrlKey && !event.metaKey) {
-          navigate(item.name);
+          navigate({ name: item.name });
           return;
         }
         choose(item, event, event.target === box);
@@ -228,7 +248,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
     const items = selected();
     closeMenu();
     if (op === "rename") rename(items[0]);
-    else dialog.open(op, path.textContent, items);
+    else dialog.open(op, items);
   }
 
   function closeMenu() {
@@ -285,13 +305,15 @@ export function createFileList(host, { note, navigate, change, upload, download 
   };
 
   function render(data, errors = new Map()) {
-    const changed = path.textContent !== data.path;
+    const changed = cwd !== data.path;
     if (changed) {
+      dialog.close();
       list.scrollTop = 0;
       selection.clear();
     }
     anchor = null;
-    path.title = pathText.textContent = data.path;
+    cwd = data.path;
+    showPath();
     failures = errors;
     parent.disabled = data.path === "/";
     entries = data.entries;
@@ -304,6 +326,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
   function lock(busy) {
     toolbar.inert = list.inert = busy;
     if (busy) {
+      dialog.close();
       closeMenu();
       editing?.();
     }
@@ -311,14 +334,14 @@ export function createFileList(host, { note, navigate, change, upload, download 
 
   function clear() {
     lock(true);
-    dialog.close();
     entries = [];
     anchor = null;
     rows.clear();
     selection.clear();
     picker.value = "";
     failures.clear();
-    path.title = pathText.textContent = "";
+    cwd = "";
+    showPath();
     body.replaceChildren();
     updateSelection();
   }

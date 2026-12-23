@@ -207,6 +207,10 @@ export function createTransfers({ note, run, refresh, errorText }) {
         result = uploading ? await put(job, request) : await get(job, request, batch.length === 1);
       } catch (error) {
         if (error.message === "connection") throw error;
+        if (error.message === "directory-changed") {
+          clear();
+          throw error;
+        }
         if (error.name === "AbortError") job.cancelled = true;
         result = "실패";
         reason = errorText(error);
