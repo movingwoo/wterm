@@ -154,6 +154,7 @@ class Catalog:
         self.servers = {}
         self.connections = {}
         self.file_tabs = {}
+        self._last_session: dict[str, int] = {}
         self._writes = asyncio.Lock()
 
     def _db(self):
@@ -175,13 +176,20 @@ class Catalog:
             db.execute("PRAGMA foreign_keys=OFF")
             db.execute("BEGIN IMMEDIATE")
             _prepare_schema(db)
+            # 순서를 저장하지 않은 기존 DB와 새 연결은 추가된 순서대로 뒤에 붙는다.
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS connection_order (
+                    id TEXT PRIMARY KEY REFERENCES connections(id) ON DELETE CASCADE,
+                    position INTEGER NOT NULL UNIQUE
+                )
+            """)
             if db.execute("PRAGMA foreign_key_check").fetchone():
                 raise CatalogError("저장한 연결의 서버 참조가 잘못됐습니다.")
             # DB를 복원한 경우에도 SSH의 인자가 되는 값은 같은 검증을 거친다.
             # 디스크가 아직 마운트되지 않았더라도 다른 연결은 사용할 수 있어야 한다.
-            def read(table, validate):
+            def read(query, validate):
                 rows = {}
-                for raw in db.execute(f"SELECT * FROM {table}"):
+                for raw in db.execute(query):
                     values = dict(raw)
                     key = values.pop("id")
                     if not _valid_id(key):
@@ -189,8 +197,11 @@ class Catalog:
                     rows[key] = dict(validate(values, check_files=False), id=key)
                 return rows
 
-            servers = read("servers", _server)
-            connections = read("connections", _connection)
+            servers = read("SELECT * FROM servers", _server)
+            connections = read("""
+                SELECT c.* FROM connections c LEFT JOIN connection_order o ON c.id=o.id
+                ORDER BY o.position IS NULL, o.position, c.rowid
+            """, _connection)
             if any(self.config.find_project(key) for key in connections):
                 raise CatalogError("기존 프로젝트 이름과 저장한 연결 ID가 중복됩니다.")
             return servers, connections
@@ -217,17 +228,39 @@ class Catalog:
         row = self.connections.get(key)
         return row is None or agent_for(row) == agent
 
-    def _running(self, row):
+    def session_number(self, key: str, value: str | None, *, allow_new: bool = False) -> int:
+        """번호를 생략하면 기본 셸, 새 탭 요청이면 이 연결에서 쓰지 않은 번호다."""
+        if value is None or value == "1":
+            return 1
+        if key in self.connections:
+            if value == "new" and allow_new:
+                # 기기마다 별도로 번호를 고르면 동시에 연 두 탭이 서로를 끊을 수 있다.
+                # 늦게 도착한 종료 요청이 새 셸을 끊지 않도록 번호는 재사용하지 않는다.
+                number = self._last_session.get(key, 1) + 1
+                self._last_session[key] = number
+                return number
+            if re.fullmatch(r"[1-9][0-9]{0,8}", value):
+                return int(value)
+        raise CatalogError("잘못된 세션 번호입니다.")
+
+    def transition(self, key, agent):
+        # 셸별 잠금은 긴 종료 작업도 포함한다. 연결 편집과는 설정 재확인 및
+        # 기동만 직렬화해 다른 셸의 종료나 replay 전송을 기다리지 않는다.
+        return self.manager.transition(key + ("#sftp" if agent == "sftp" else "#shells"))
+
+    def _running(self, row, shells):
         if row["method"] == "sftp":
             return self.file_tabs.get(row["id"], {}).values()
-        session = self.manager.get_live(row["id"] + "#" + agent_for(row))
-        if not session:
-            return ()
-        return (Project(row["id"], session.cwd, ssh=session.ssh, transport=session.transport),)
+        return [
+            Project(row["id"], session.cwd, ssh=session.ssh, transport=session.transport)
+            for session in shells.values()
+        ]
 
-    def _status(self, row):
-        running = self._running(row)
+    def _status(self, row, shells):
+        running = self._running(row, shells)
         result = dict(row, live=bool(running))
+        if shells:
+            result["sessions"] = sorted(shells)
         if running:
             current = self.resolve(row["id"])
             if any(project != current for project in running):
@@ -235,9 +268,12 @@ class Catalog:
         return result
 
     def snapshot(self):
+        shells = self.manager.live_shells()
         return {
             "servers": list(self.servers.values()),
-            "connections": [self._status(row) for row in self.connections.values()],
+            "connections": [
+                self._status(row, shells.get(row["id"], {})) for row in self.connections.values()
+            ],
         }
 
     @staticmethod
@@ -268,6 +304,27 @@ class Catalog:
             values = _server(data) if table == "servers" else _connection(data)
             return self._store(db, table, key, values), server
 
+    def _persist_order(self, ids):
+        with closing(self._db()) as db, db:
+            db.execute("DELETE FROM connection_order")
+            db.executemany("INSERT INTO connection_order(position, id) VALUES (?, ?)", enumerate(ids))
+
+    async def move(self, key, data):
+        before = data.get("before")
+        if (data.keys() != {"before"} or before == key or
+                (before is not None and not _valid_id(before))):
+            raise CatalogError("이동할 위치를 확인하세요.")
+        # 다른 기기에서 추가하거나 이동한 나머지 항목의 상대 순서를 유지한다.
+        async with self._writes:
+            if key not in self.connections or (before and before not in self.connections):
+                raise CatalogError("이미 삭제된 연결입니다.", 404)
+            ids = list(self.connections)
+            ids.remove(key)
+            ids.insert(ids.index(before) if before else len(ids), key)
+            if ids != list(self.connections):
+                await to_thread.run_sync(self._persist_order, ids)
+                self.connections = {item: self.connections[item] for item in ids}
+
     async def change(self, table, key, data):
         if table not in ("servers", "connections"):
             raise CatalogError("알 수 없는 목록입니다.", 404)
@@ -276,7 +333,7 @@ class Catalog:
             if not old:
                 raise CatalogError("저장된 연결이 없습니다.", 404)
             # 같은 ID로 진행 중인 attach/기동만 기다린다. 다른 서버의 SSH는 막지 않는다.
-            async with self.manager.transition(key + "#" + agent_for(old)):
+            async with self.transition(key, agent_for(old)):
                 return await self._change(table, key, data, old)
         return await self._change(table, key, data)
 
@@ -288,8 +345,11 @@ class Catalog:
             if old:
                 if rows[key] is not old:
                     raise CatalogError("다른 기기에서 변경했습니다. 다시 열어주세요.", 409)
-                if self._running(old) and (data is None or old["method"] != data.get("method")):
-                    raise CatalogError("먼저 사용 중인 연결을 종료하세요.", 409)
+                if data is None or old["method"] != data.get("method"):
+                    running = (self.file_tabs if old["method"] == "sftp"
+                               else self.manager.live_shells())
+                    if running.get(key):
+                        raise CatalogError("먼저 사용 중인 연결을 종료하세요.", 409)
             try:
                 row, server = await to_thread.run_sync(self._persist, table, key, data)
             except sqlite3.IntegrityError as exc:
@@ -302,4 +362,6 @@ class Catalog:
                 rows[row["id"]] = row
             else:
                 del rows[key]
+                if table == "connections":
+                    self._last_session.pop(key, None)
             return row

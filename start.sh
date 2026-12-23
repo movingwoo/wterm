@@ -87,6 +87,13 @@ else
     echo "      일반 사용자로 실행하세요: $0" >&2
     exit 1
   fi
-  nohup .venv/bin/python -m server >> logs/wterm.out 2>&1 &
+  # 콘솔이 없는 macOS 환경에서는 nohup 자체가 실행 전에 실패하기도 한다.
+  # 이 경우 별도 세션으로 분리한다. 서버가 시작된 뒤 실패했다면 재시도하지 않는다.
+  if nohup true </dev/null >/dev/null 2>&1; then
+    nohup .venv/bin/python -m server </dev/null >> logs/wterm.out 2>&1 &
+  else
+    .venv/bin/python -c 'import os, sys; os.setsid(); os.execv(sys.executable, [sys.executable, "-m", "server"])' \
+      </dev/null >> logs/wterm.out 2>&1 &
+  fi
   wait_for_pid_file "$!"
 fi

@@ -14,15 +14,15 @@ Linux 또는 macOS에서 [uv](https://docs.astral.sh/uv/getting-started/installa
 **Linux**
 
 ```bash
-tar -xzf wterm-2.0.0-linux.tar.gz 
-cd wterm-2.0.0-linux && ./install.sh
+tar -xzf wterm-2.0.1-linux.tar.gz
+cd wterm-2.0.1-linux && ./install.sh
 ```
 
 **macOS**
 
 ```bash
-unzip wterm-2.0.0-macos.zip 
-cd wterm-2.0.0-macos && ./install.sh
+unzip wterm-2.0.1-macos.zip
+cd wterm-2.0.1-macos && ./install.sh
 ```
 
 압축을 풀었다면 해당 폴더에서 `./install.sh`를 실행합니다.
@@ -31,6 +31,9 @@ cd wterm-2.0.0-macos && ./install.sh
 [비밀번호를 변경](docs/configuration.md#로그인-비밀번호-변경)하려면 `./install.sh --set-password` 명령어를 사용합니다.
 
 필요 시 [부팅 시 자동 시작](docs/operations.md#부팅-시-자동-시작)을 설정할 수 있습니다.
+
+업데이트가 필요한 경우 사이드바에서 버전을 눌러 신규 버전을 확인합니다.  
+또는 터미널에서 `./update.sh`로 [설치하고 복구](docs/operations.md#업데이터)할 수 있습니다.
 
 **W-Term은 실행 계정의 권한으로 명령을 실행합니다.**  
 다른 기기에서는 [내부망이나 VPN에서만 접속](docs/security.md)을 권장합니다.

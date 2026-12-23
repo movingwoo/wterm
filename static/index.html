@@ -11,6 +11,7 @@
   <aside id="sidebar">
     <header class="sidebar-head">
       <h1>W-Term</h1>
+      <button id="version-btn" type="button" aria-label="업데이트 확인" title="업데이트 확인">버전</button>
       <button id="manage-servers" type="button">서버 관리</button>
     </header>
     <button id="add-connection" type="button">연결 추가</button>
@@ -48,6 +49,16 @@
     <!-- 폰 소프트 키보드에 없는 키들. 버튼은 modules/key-bar.js가 채운다. -->
     <div id="key-bar" role="toolbar" aria-label="터미널 특수키"></div>
   </main>
+  <dialog id="terminal-copy" aria-labelledby="copy-title">
+    <h2 id="copy-title">터미널 텍스트 복사</h2>
+    <p role="status"></p>
+    <textarea readonly spellcheck="false" aria-label="복사할 터미널 텍스트"></textarea>
+    <footer>
+      <button type="button" class="select-all">전체 선택</button>
+      <button type="button" class="dismiss">닫기</button>
+      <button type="button" class="copy-selected primary">선택 복사</button>
+    </footer>
+  </dialog>
   <dialog id="connection-editor" aria-labelledby="editor-title">
     <form autocomplete="off">
       <header>
@@ -96,6 +107,19 @@
         <button type="submit" class="primary">저장</button>
       </footer>
     </form>
+  </dialog>
+  <dialog id="updates" aria-labelledby="update-title">
+    <h2 id="update-title">W-Term 업데이트</h2>
+    <p role="status"></p>
+    <label><input type="checkbox"> GitHub에서 하루 한 번 자동 확인</label>
+    <p class="update-sessions"></p>
+    <p>서버를 재시작하면 모든 기기의 셸과 파일 전송이 종료됩니다. 먼저 작업을 저장하세요.</p>
+    <p class="update-command" hidden>W-Term 밖의 터미널에서 설치 폴더로 이동해 <code>./update.sh</code>를 실행하세요.</p>
+    <p class="update-source" hidden>소스 설치는 Git으로 갱신하세요. 기존 설치본의 이전 절차는 <code>docs/operations.md</code>에 있습니다.</p>
+    <footer>
+      <button type="button" class="dismiss">닫기</button>
+      <button type="button" class="primary check">지금 확인</button>
+    </footer>
   </dialog>
   <div id="login-overlay">
     <form id="login-form">

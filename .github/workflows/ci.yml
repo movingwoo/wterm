@@ -33,7 +33,7 @@ jobs:
       - name: 셸 스크립트 문법
         # bash -n은 파일 하나만 읽는다. 나머지는 위치 인자가 되어 조용히 넘어간다.
         run: |
-          for f in install.sh start.sh stop.sh scripts/*.sh; do
+          for f in install.sh start.sh stop.sh update.sh scripts/*.sh; do
             echo "-- $f"
             bash -n "$f"
           done

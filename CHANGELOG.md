@@ -3,7 +3,19 @@
 출시한 버전의 상세 내역은 [GitHub Releases](https://github.com/movingwoo/wterm/releases)에 있습니다.
 버전은 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다.
 
-## [미출시] — 2.0.0
+## [미출시] — 2.0.1
+
+- 저장한 연결 한 개에서 **＋**로 독립적인 셸이나 SFTP 탭을 여러 개 열 수 있습니다.
+  실행 중인 셸은 번호별로 재접속하거나 종료할 수 있습니다.
+- Codex·Claude 전체 화면에서 드래그한 글자가 복사되지 않는 문제를 수정했습니다.
+  터치 화면에서는 **복사**로 현재 화면의 글자를 선택할 수 있습니다.
+- 저장한 연결을 드래그하거나 방향키로 정렬하면 다른 기기와 서버 재시작 후에도 순서가 유지됩니다.
+- 사이드바에 버전과 선택형 자동 확인을 추가했습니다. 2.0.1부터 배포판에
+  [업데이트와 백업 복구 도구](docs/operations.md#업데이터)가 포함됩니다.
+  2.0.0 배포판은 [기존 설치 업데이트](docs/operations.md#기존-설치-업데이트) 절차로 옮기세요.
+- 콘솔이 없는 macOS 환경에서 `nohup` 실행 실패로 서버를 시작할 수 없던 문제를 수정했습니다.
+
+## [2.0.0] — 2026-12-23
 
 ### 업데이트 전 확인
 
@@ -80,7 +92,8 @@ ssh 원격 프로젝트, 자체 HTTPS(무중단 인증서 리로드), 부팅 자
 서버가 판정하는 토큰 만료와 즉시 로그아웃, CSP를 포함한 응답 헤더, 90일 감사 로그
 (터미널 내용은 남기지 않음), 선택적 유휴 세션 종료.
 
-[미출시]: https://github.com/movingwoo/wterm/compare/v1.4.1...main
+[미출시]: https://github.com/movingwoo/wterm/compare/v2.0.0...main
+[2.0.0]: https://github.com/movingwoo/wterm/releases/tag/v2.0.0
 [1.4.1]: https://github.com/movingwoo/wterm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/movingwoo/wterm/releases/tag/v1.4.0
 [1.3.0]: https://github.com/movingwoo/wterm/releases/tag/v1.3.0

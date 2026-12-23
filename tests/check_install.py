@@ -159,3 +159,62 @@ def test_concurrent_config_change_is_preserved(tmp_path, monkeypatch, original):
         setup_password.save_config({}, original)
     assert path.read_bytes() == b'{"port": 9999}'
     assert list(tmp_path.iterdir()) == [path]
+
+
+def test_update_restart_and_restore(tmp_path, monkeypatch):
+    """임시 설치 경로에서 실제 stop.sh, install.sh, start.sh, --rollback을 확인한다."""
+    import hashlib
+    import httpx
+    from scripts import update
+    from server import updates
+
+    # 다른 설치 폴더의 시스템 서비스는 이 테스트에서 절대로 기동하지 않는다.
+    if Path("/Library/LaunchDaemons/com.wterm.server.plist").exists() or (
+        shutil.which("systemctl") and subprocess.run(
+            ["systemctl", "cat", "wterm.service"], capture_output=True,
+        ).returncode == 0
+    ):
+        pytest.skip("W-Term 감시자가 없는 환경에서만 직접 기동한다.")
+    root = extract_release(tmp_path)
+    port = free_port()
+    config = json.dumps({"port": port, "host": "127.0.0.1"}).encode()
+    (root / "projects.json").write_bytes(config)
+    (root / "projects.json").chmod(0o600)
+    previous = "0.0.1"
+    (root / "VERSION").write_text(previous)
+    manifest = json.loads((root / "RELEASE.json").read_bytes())
+    manifest["VERSION"] = hashlib.sha256(previous.encode()).hexdigest()
+    (root / "RELEASE.json").write_text(json.dumps(manifest))
+    install(root, answers=[])
+
+    dist = Path(os.environ.get("WTERM_RELEASE_DIR", tmp_path / "dist")).resolve()
+    version = package_release.version()
+    release = {"version": version, "assets": {p.name: None for p in dist.iterdir()}}
+    monkeypatch.setattr(update, "ROOT", root)
+    monkeypatch.setattr(updates, "CURRENT", previous)
+    monkeypatch.setattr(updates, "latest_release", lambda: release)
+    monkeypatch.setattr(updates, "download", lambda url, *_a, **_kw: (dist / Path(url).name).read_bytes())
+    monkeypatch.setattr(sys, "argv", ["update.sh", "--yes"])
+    origin = f"http://127.0.0.1:{port}"
+    with httpx.Client(base_url=origin, headers={"Origin": origin}, trust_env=False) as client:
+        try:
+            update.start(root)
+            old_pid = update.running_pid(root)
+            item = {"name": "테스트", "method": "shell"}
+            client.post("/api/connections", json=item).raise_for_status()
+            update.main()
+            assert update.running_pid(root) != old_pid
+            assert client.get("/api/updates").json()["current"] == version
+            assert client.get("/api/connections").json()["connections"][0]["name"] == "테스트"
+            backup, = (root / "data/updates").glob("backup-*")
+            assert stat.S_IMODE(backup.stat().st_mode) == 0o700
+            client.post("/api/connections", json=dict(item, name="두 번째")).raise_for_status()
+            subprocess.run([root / "update.sh", "--rollback", backup.name, "--yes"],
+                           cwd=tmp_path, timeout=75, check=True)
+            assert client.get("/api/updates").json()["current"] == previous
+            assert len(client.get("/api/connections").json()["connections"]) == 1
+            assert (root / "projects.json").read_bytes() == config
+        finally:
+            pid = update.running_pid(root)
+            if pid:
+                update.stop(root, pid)

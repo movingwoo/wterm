@@ -4,6 +4,8 @@ import { createThemeController } from "./modules/theme.js";
 import { createKeyBar } from "./modules/key-bar.js";
 import { createFileBrowser } from "./modules/sftp.js";
 import { installWebkitIme } from "./modules/webkit-ime.js";
+import { createCopyDialog, installTerminalSelection } from "./modules/terminal-copy.js";
+import { createUpdates } from "./modules/updates.js";
 import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
 /* W-Term 프론트엔드: 탭별 xterm.js 터미널 + pane/입력/알림 조정 */
@@ -24,6 +26,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   const logoutBtnEl = document.getElementById("logout-btn");
   const notifyBtnEl = document.getElementById("notify-btn");
   const themePickerEl = document.getElementById("theme-picker");
+  const copyDialog = createCopyDialog(document.getElementById("terminal-copy"));
+  const updates = createUpdates(document.getElementById("version-btn"),
+    document.getElementById("updates"), showLogin);
 
   const BASE_TITLE = document.title;
   // 터치 중심 장치에서는 폭이 넓은 태블릿도 사이드바를 서랍으로 쓴다. 데스크톱은
@@ -37,7 +42,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     navigator.userAgentData?.platform || navigator.platform || ""
   );
 
-  // 탭 하나 = 세션 하나(`<project>#<agent>`) = WebSocket 하나.
+  // 탭 하나 = 세션 하나(기본 키는 `<project>#<agent>`, 추가 탭은 번호로 구분) = WebSocket 하나.
   //
   // 서버는 세션 키가 다르면 서로 완전히 독립이므로 탭 여러 개가 동시에 붙어 있어도
   // "라이브 세션당 WS 하나"라는 불변조건은 그대로다. 반대로 같은 키를 두 번 열면
@@ -69,6 +74,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     tab.nameEl.textContent = row?.name || tab.name;
     const remoteShell = tab.agent === "shell" && lastProjects.find(p => p.name === tab.name)?.ssh;
     tab.agentEl.textContent = methodLabel[row?.method || (remoteShell ? "ssh" : tab.agent)];
+    if (row) tab.agentEl.textContent += tab.session === "new" ? " …" : " #" + tab.session;
     tab.closeEl.setAttribute("aria-label", label(tab) + " 탭 닫기");
     if (tab.statusCls === "connected") {
       setTabStatus(tab, "connected", label(tab) + " 연결됨");
@@ -87,7 +93,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   }
 
   function showLogin(message) {
+    updates.stop();
     projectSidebar.closeEditor();
+    copyDialog.close();
     loginErrorEl.textContent = message || "";
     loginOverlayEl.classList.add("visible");
     loginPasswordEl.focus();
@@ -320,7 +328,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     try {
       const note = new Notification(label(tab), {
         body: "세션이 입력을 기다리고 있습니다.",
-        tag: `${tab.name}#${tab.agent}`, // 같은 세션의 알림은 쌓이지 않고 덮인다
+        tag: `${tab.name}#${tab.agent}:${tab.session}`, // 같은 세션의 알림은 쌓이지 않고 덮인다
       });
       note.onclick = () => {
         window.focus();
@@ -483,6 +491,14 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     const actionsEl = document.createElement("div");
     actionsEl.className = "pane-actions";
 
+    const copyBtnEl = document.createElement("button");
+    copyBtnEl.type = "button";
+    copyBtnEl.className = "pane-btn pane-copy-btn";
+    copyBtnEl.textContent = "복사";
+    copyBtnEl.title = "선택한 텍스트 또는 현재 터미널 화면 복사";
+    copyBtnEl.setAttribute("aria-haspopup", "dialog");
+    copyBtnEl.onclick = () => copyDialog.open(pane.activeTab?.term);
+
     const searchBtnEl = document.createElement("button");
     searchBtnEl.type = "button";
     searchBtnEl.className = "pane-btn pane-search-btn";
@@ -500,7 +516,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       else removePane(pane);
     });
 
-    actionsEl.append(searchBtnEl, splitEl);
+    actionsEl.append(copyBtnEl, searchBtnEl, splitEl);
 
     const stackEl = document.createElement("div");
     stackEl.className = "term-stack";
@@ -550,7 +566,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     el.append(headEl, stackEl);
 
     const pane = {
-      el, tabBarEl, actionsEl, splitEl, stackEl, searchBtnEl, searchEl,
+      el, tabBarEl, actionsEl, splitEl, stackEl, copyBtnEl, searchBtnEl, searchEl,
       searchInputEl, searchResultEl, tabs: [], activeTab: null,
     };
     searchBtnEl.addEventListener("click", () => openSearch(pane));
@@ -740,8 +756,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   // ── 탭 ─────────────────────────────────────────────────────────────
 
-  function findTab(name, agent) {
-    return allTabs().find((t) => t.name === name && t.agent === agent) || null;
+  function findTab(name, agent, session = 1) {
+    return allTabs().find((t) => t.name === name && t.agent === agent && t.session === session) || null;
   }
 
   function setTabStatus(tab, cls, text) {
@@ -757,6 +773,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       pane.el.classList.toggle("focused", pane === focusedPane && panes.length > 1);
       pane.el.classList.toggle("empty", pane.tabs.length === 0);
       pane.searchBtnEl.disabled = !pane.activeTab?.term;
+      pane.copyBtnEl.hidden = !pane.activeTab?.term;
       if (pane.searchBtnEl.disabled && !pane.searchEl.hidden) closeSearch(pane, { focus: false });
       for (const t of pane.tabs) {
         const on = t === pane.activeTab;
@@ -808,6 +825,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     const term = new Terminal({
       // 검색 결과를 표시하는 SearchAddon의 registerDecoration에 필요하다.
       allowProposedApi: true,
+      macOptionClickForcesSelection: true,
       fontFamily: '"Cascadia Code", "D2Coding", Menlo, monospace',
       fontSize: getFontSize(),
       cursorBlink: true,
@@ -864,7 +882,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     return { term, fitAddon, searchAddon };
   }
 
-  function createTab(name, agent, pane) {
+  function createTab(name, agent, session, pane) {
     const { term, fitAddon, searchAddon } = agent === "sftp" ? {} : createTerminal();
     const hostEl = document.createElement("div");
     hostEl.className = "term-host";
@@ -903,7 +921,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     el.append(dotEl, nameEl, agentEl, moveEl, closeEl);
 
     const tab = {
-      name, agent, term, fitAddon, searchAddon, hostEl, el, dotEl, moveEl,
+      name, agent, session, term, fitAddon, searchAddon, hostEl, el, dotEl, moveEl,
       nameEl, agentEl, closeEl, failed: false,
       pane: null,
       ws: null,
@@ -953,7 +971,10 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     focusedPane = pane;
     paintPanes();
     term?.open(hostEl);
-    if (term) tab.ime = installWebkitIme(term);
+    if (term) {
+      tab.ime = installWebkitIme(term);
+      tab.disposeSelection = installTerminalSelection(term, IS_MAC);
+    }
     setTabStatus(tab, "disconnected", "연결 안 됨");
     if (!term) {
       tab.files = createFileBrowser(hostEl, name, showLogin, (cls, message) => {
@@ -975,6 +996,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     tab.ws = null;
     tab.files?.dispose();
     tab.ime?.dispose();
+    tab.disposeSelection?.();
     tab.term?.dispose();
     tab.el.remove();
     tab.hostEl.remove();
@@ -1016,7 +1038,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     // 처음 빈 pane에 포커스를 줄 때 복원에 필요한 주소를 지우지 않는다.
     if (!hashRestored) return;
     const tab = activeTab();
-    const hash = tab ? `#${encodeURIComponent(tab.name)}/${tab.agent}` : "";
+    const hash = tab && tab.session !== "new"
+      ? `#${encodeURIComponent(tab.name)}/${tab.agent}` + (tab.session === 1 ? "" : "/" + tab.session)
+      : "";
     if (location.hash === hash) return;
     history.replaceState(null, "", hash || location.pathname + location.search);
   }
@@ -1025,22 +1049,22 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   function restoreFromHash() {
     const raw = location.hash.slice(1);
-    const cut = raw.lastIndexOf("/");
-    if (cut < 0) return;
+    const match = raw.match(/^(.+)\/shell(?:\/([1-9][0-9]{0,8}))?$/);
+    if (!match) return;
     // 프로젝트 이름에는 /가 들어갈 수 있지만 탭 종류에는 없다.
     let name;
     try {
-      name = decodeURIComponent(raw.slice(0, cut));
+      name = decodeURIComponent(match[1]);
     } catch {
       return; // 손으로 고친 주소
     }
     // 살아 있는 셸에만 다시 붙는다. 다른 종류의 주소에서 셸이 뜨면 안 된다.
-    if (raw.slice(cut + 1) !== "shell") return;
+    const session = Number(match[2] || 1);
     const row = saved(name);
     const live = row
-      ? row.live && agentFor(row) === "shell"
-      : lastProjects.find(p => p.name === name)?.shell_live;
-    if (live) openTab(name, "shell");
+      ? agentFor(row) === "shell" && row.sessions?.includes(session)
+      : session === 1 && lastProjects.find(p => p.name === name)?.shell_live;
+    if (live) openTab(name, "shell", session, { existingOnly: true });
   }
 
   // 브라우저 찾기 대신 포커스된 창의 xterm 버퍼를 찾는다. xterm은 자기 textarea의
@@ -1088,7 +1112,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   // ── 연결 ───────────────────────────────────────────────────────────
 
-  function connect(tab) {
+  function connect(tab, existingOnly = false) {
     clearTimeout(tab.reconnectTimer);
 
     tab.ime?.clear();
@@ -1097,7 +1121,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     setTabStatus(tab, "connecting", "연결 중…");
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const url = `${proto}://${location.host}/ws/${encodeURIComponent(tab.name)}?agent=shell`;
+    const params = new URLSearchParams({ agent: "shell" });
+    if (tab.session !== 1 || existingOnly) params.set("session", tab.session);
+    const url = `${proto}://${location.host}/ws/${encodeURIComponent(tab.name)}?${params}`;
     const sock = new WebSocket(url);
     sock.binaryType = "arraybuffer";
     tab.ws = sock;
@@ -1105,6 +1131,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     renderProjects();
 
     sock.onopen = () => {
+      if (tab.ws !== sock) return;
       tab.reconnectAttempts = 0;
       setTabStatus(tab, "connected", label(tab) + " 연결됨");
       fitTab(tab);
@@ -1112,9 +1139,17 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     };
 
     sock.onmessage = (ev) => {
+      if (tab.ws !== sock) return;
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "status") {
+          if (tab.session === "new" && Number.isInteger(msg.session)) {
+            tab.session = msg.session;
+            labelTab(tab);
+            paintPanes();
+            syncHash();
+            renderProjects();
+          }
           tab.term.write(`\r\n${noticeSgr("info")}[W-Term] ${msg.message}\x1b[0m\r\n`);
         } else if (msg.type === "exit") {
           tab.failed = msg.code === 255 && !!saved(tab.name)?.server_id;
@@ -1158,12 +1193,20 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
           tab.term.write(`\r\n${noticeSgr("alert")}[W-Term] 연결이 거절되었습니다: ${ev.reason || ev.code}\x1b[0m\r\n`);
         return;
       }
-      // 비정상 단절이면 같은 셸에 재접속한다. 유예 시간이 지났으면 새로 연다.
+      // 번호를 받기 전에 끊기면 새 탭 요청을 반복하지 않는다. 서버에서 이미
+      // 시작한 셸은 목록에서 번호로 찾아 다시 연결할 수 있다.
+      if (tab.session === "new") {
+        tab.failed = true;
+        setTabStatus(tab, "disconnected", "새 세션을 확인하지 못했습니다. 연결 목록을 확인하세요.");
+        renderProjects();
+        return;
+      }
+      // 비정상 단절이면 같은 셸에 재접속한다. 유예 시간이 지났으면 기본 셸만 새로 연다.
       if (tab.reconnectAttempts < 20) {
         tab.reconnectAttempts += 1;
         const delay = Math.min(1000 * tab.reconnectAttempts, 5000);
         setTabStatus(tab, "connecting", `재연결 시도 중… (${tab.reconnectAttempts})`);
-        tab.reconnectTimer = setTimeout(() => connect(tab), delay);
+        tab.reconnectTimer = setTimeout(() => connect(tab, existingOnly), delay);
       } else {
         tab.failed = true;
         setTabStatus(tab, "disconnected", "재연결 실패");
@@ -1173,12 +1216,13 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   }
 
   /** 해당 세션의 탭을 앞으로 가져온다. 연결된 탭에는 새 소켓을 만들지 않는다. */
-  function openTab(name, agent) {
+  function openTab(name, agent, session = 1, { existingOnly = false } = {}) {
     // 이미 열려 있으면 그 탭이 있는 창으로 간다 — 창을 옮겨 오지는 않는다.
     // 새로 여는 것은 포커스된 창이다.
-    const tab = findTab(name, agent) || createTab(name, agent, focusedPane);
+    const previous = session !== "new" && findTab(name, agent, session);
+    const tab = previous || createTab(name, agent, session, focusedPane);
     activateTab(tab);
-    if (tab.term && !tab.ws && tab.statusCls !== "connecting") connect(tab);
+    if (tab.term && !tab.ws && tab.statusCls !== "connecting") connect(tab, existingOnly);
     return tab;
   }
 
@@ -1186,6 +1230,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   function applyProjects(projects, servers = [], connections = []) {
     if (![projects, servers, connections].every(Array.isArray)) return;
+    updates.start();
     lastProjects = projects;
     const previous = catalog;
     catalog = { servers, connections };
@@ -1212,6 +1257,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     getProjects: () => lastProjects,
     getCatalog: () => catalog,
     getActiveTab: activeTab,
+    getTabs: allTabs,
     findTab,
     openTab,
     closeTab,
