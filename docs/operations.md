@@ -4,7 +4,7 @@
 
 ## 시작과 종료
 
-저장소 루트에서 실행합니다. **서버를 중지하면 모든 기기의 로그인, 셸, 파일 전송이 종료됩니다.**
+설치 폴더에서 실행합니다. **서버를 중지하면 모든 기기의 로그인, 셸, 파일 전송이 종료됩니다.**
 작업을 저장하고 전송을 마친 뒤 진행하세요. 저장한 연결과 서버 정보는 유지됩니다.
 
 | 동작 | 직접 실행 | 자동 시작 서비스 설치 후 |
@@ -22,18 +22,45 @@
 이미 실행 중이라는 안내가 나오면 프로세스와 로그부터 확인하세요. 실행 중에 이 파일을 지우면
 정상 종료나 중복 실행 방지에 문제가 생길 수 있습니다.
 
+## 기존 설치 업데이트
+
+**1.4.1에서 옮길 때는 `projects.json`에 프로젝트와 로그인 설정이 들어 있습니다.**
+프로젝트는 **기존 프로젝트**에 그대로 표시됩니다. 저장한 연결 목록으로 자동 복사되지는 않습니다.
+개발 버전에서 연결을 저장했다면 `data/connections.sqlite3`도 필요합니다.
+
+1. 자체 HTTPS를 사용했다면 먼저 [앞단 웹서버와 인증서 갱신 작업](reverse-proxy.md#기존-자체-https에서-전환)을 준비하세요.
+   압축 파일로 업데이트한다면 [첫 설치 명령](../README.md#설치)에서 **마지막 `&& ./install.sh`를 빼고**
+   실행하세요. 체크섬을 확인하고 별도 폴더에 압축을 푼 뒤 기존 설정을 옮겨야 합니다.
+2. 작업을 저장하고 **기존 폴더에서 `./stop.sh`를 실행**하세요. `projects.json`을 백업하고
+   `data/connections.sqlite3`가 있으면 [DB 백업](#연결-db-업데이트)도 만드세요.
+3. **새 폴더에 `projects.json`을 권한 `600`으로 복사**하세요. DB가 있으면 `data/`를
+   권한 `700`으로 만들고 백업본을 `data/connections.sqlite3`에 권한 `600`으로 복사하세요.
+   같은 폴더에서 Git으로 업데이트할 때는 코드만 갱신하고 기존 설정과 DB를 사용합니다.
+4. 새 버전에 사용할 `projects.json`에서 **`tls_certfile`과 `tls_keyfile`을 삭제**하세요.
+   `null`로 남겨도 설치 중 검증에 실패합니다. 접속 주소는 `127.0.0.1` 또는
+   [유닉스 소켓](reverse-proxy.md#유닉스-소켓-사용)으로 설정하세요.
+5. 새 버전의 폴더에서 **일반 사용자로 `./install.sh`를 실행**하세요. 기존 비밀번호를 유지합니다.
+   로그인이 꺼져 있다는 안내가 나오면 시작 전에 `./install.sh --set-password`로 비밀번호를 설정하세요.
+6. 서비스가 이전 경로를 가리킨다면 **새 폴더에서 [서비스를 다시 등록](#부팅-시-자동-시작)**하세요.
+   등록과 동시에 시작됩니다. 경로가 그대로이거나 직접 실행하는 경우에는 [기존 방식으로 시작](#시작과-종료)하세요.
+   로그인, 프로젝트 목록과 셸 실행을 확인하세요. 다른 기기에서도 사용한다면 [HTTPS와 WebSocket](reverse-proxy.md#연결-확인)을 확인하세요.
+
+되돌릴 때는 새 서버를 중지한 뒤 이전 코드와 설정을 복원하세요. DB를 갱신했다면 이전 버전의 백업을 사용합니다.
+서비스 등록 경로가 바뀌었다면 이전 폴더에서 다시 등록하세요.
+
 ## 부팅 시 자동 시작
 
-먼저 [일반 사용자로 설치](../README.md#설치)하고 로그인과 셸 실행을 확인하세요.
-서비스를 실행할 계정으로 로그인한 상태에서 아래 표의 **설치** 명령을 한 번 실행합니다.
-설치 스크립트는 실행 중인 서버를 중지하고 현재 저장소 경로에 서비스를 등록해 시작합니다.
+처음 등록할 때는 [일반 사용자로 설치](../README.md#설치)하고 로그인과 셸 실행을 확인하세요.
+서비스를 실행할 계정으로 로그인한 상태에서 해당 운영체제의 **설치** 명령을 실행합니다.
+압축 파일에는 해당 운영체제용 등록 스크립트만 들어 있습니다.
+등록 스크립트는 현재 폴더에서 실행 중인 서버를 중지하고 이 경로에 서비스를 등록해 시작합니다.
 로그인 전에도 같은 계정 권한으로 실행됩니다.
 
-| 작업 | macOS | Linux (systemd) |
+| 작업 | Linux (systemd) | macOS (launchd) |
 | --- | --- | --- |
-| 설치 | `sudo ./scripts/install-launchd.sh` | `sudo ./scripts/install-systemd.sh` |
-| 상태 | `sudo launchctl print system/com.wterm.server` | `systemctl status wterm.service` |
-| 서비스 제거 | `sudo ./scripts/install-launchd.sh --uninstall` | `sudo ./scripts/install-systemd.sh --uninstall` |
+| 설치 | `sudo ./scripts/install-systemd.sh` | `sudo ./scripts/install-launchd.sh` |
+| 상태 | `systemctl status wterm.service` | `sudo launchctl print system/com.wterm.server` |
+| 서비스 제거 | `sudo ./scripts/install-systemd.sh --uninstall` | `sudo ./scripts/install-launchd.sh --uninstall` |
 
 - 설치와 제거는 W-Term 서비스만 관리합니다. 웹서버는 별도로 관리하세요.
 - 재부팅 후 새 셸에서 명령이 실행되는지와 SSH 접속을 확인하세요. 서비스의 `PATH`와
@@ -46,7 +73,7 @@
 
 ## 연결 DB 업데이트
 
-**신규 설치는 백업할 DB가 없으므로 이 절차를 건너뜁니다.** 기존 설치에서는
+**`data/connections.sqlite3`가 없으면 이 절차를 건너뜁니다.** 기존 DB가 있다면
 W-Term을 중지하고 서비스 계정으로 `data/connections.sqlite3`를 백업하세요.
 다음 명령은 `data/`에 새 백업을 만들고 경로를 출력합니다. 백업과 `projects.json`은
 접근을 제한한 별도 위치에도 보관하세요.
@@ -81,6 +108,10 @@ PYTHON
 
 | 증상 | 확인할 곳 |
 | --- | --- |
+| 설치 중 `uv`를 찾지 못함 | [uv](https://docs.astral.sh/uv/getting-started/installation/) 설치 후 새 터미널에서 다시 실행합니다. 설치 스크립트는 `PATH`와 `~/.local/bin/uv`를 확인합니다. |
+| 비밀번호 입력을 숨길 수 없다는 안내가 나옴 | 대화형 터미널에서 일반 사용자로 `./install.sh`를 실행하세요. 비밀번호는 명령행 인자나 파이프로 전달할 수 없습니다. |
+| 업데이트 후 예전 화면이나 연결 목록이 보임 | 등록된 서비스의 실행 경로와 새 설치 폴더의 `projects.json`, `data/connections.sqlite3`를 확인합니다. [경로를 옮겼다면 서비스를 다시 등록](#기존-설치-업데이트)하세요. |
+| 기동 메시지는 나왔지만 접속되지 않음 | PID 파일이 생긴 뒤에도 TCP 주소를 최대 180초 기다릴 수 있습니다. `logs/wterm.log`에서 주소 대기 기록과 `host` 설정을 확인하세요. |
 | 시작되지 않거나 브라우저가 연결되지 않음 | `logs/wterm.out`과 `logs/wterm.log`를 확인합니다. JSON 오류, 포트 충돌, [이전 HTTPS 설정](reverse-proxy.md#기존-자체-https에서-전환)이 남아 있는지 확인하세요. Linux에서는 `journalctl -u wterm.service`도 확인합니다. |
 | 로그인 화면이 나타나지 않음 | 새 브라우저 프로필로 접속합니다. `password_hash`가 없거나 `null`이면 [비밀번호 설정](configuration.md#로그인-비밀번호-변경) 후 재시작합니다. |
 | 로그인은 되지만 소켓 연결에 실패함 | [감사 로그](security.md#감사-로그)에서 `reason=origin`을 찾고 프록시의 `Host`, 접속 포트, WebSocket 전달을 확인합니다. |

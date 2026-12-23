@@ -49,6 +49,8 @@ def loopback_ssh(*, subsystem=True):
         (ssh / "known_hosts").write_text(
             f"[127.0.0.1]:{port} " + (ssh / "server.pub").read_text()
         )
+        # umask가 0002인 Linux에서도 파일 권한 검사 후 키 변경 검증까지 도달해야 한다.
+        (ssh / "known_hosts").chmod(0o600)
         (ssh / "config").write_text(
             f"""Host wt-probe
     HostName 127.0.0.1

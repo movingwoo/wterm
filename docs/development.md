@@ -6,6 +6,8 @@
 
 | 영역 | 담당 파일 |
 | --- | --- |
+| 설치와 로그인 비밀번호 설정 | [install.sh](../install.sh) · [setup_password.py](../scripts/setup_password.py) |
+| 운영체제별 압축 파일과 체크섬 생성 | [VERSION](../VERSION) · [package_release.py](../scripts/package_release.py) |
 | 서비스 설정, HTTP·WebSocket 경로, 프록시 요청 판별, 프로세스 잠금 | [config.py](../server/config.py) · [main.py](../server/main.py) |
 | 로그인 토큰, 소켓 접근 회수, 감사 기록 | [auth.py](../server/auth.py) · [audit.py](../server/audit.py) |
 | 저장한 서버와 연결, 상태 전파 | [connections.py](../server/connections.py) · [project_status.py](../server/project_status.py) |
@@ -26,7 +28,7 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 | --- | --- |
 | `POST /api/login`, `POST /api/logout` | 비밀번호로 로그인하거나 현재 브라우저의 토큰을 폐기합니다. |
 | `GET /api/servers` | 서버 목록을 반환합니다. |
-| `GET /api/connections` | 서버, 연결과 실행 상태를 반환합니다. |
+| `GET /api/connections` | `servers`와 `connections` 배열을 담은 객체를 반환합니다. 각 연결의 `live`는 실행 여부를 나타냅니다. |
 | `GET /api/projects` | 기존 프로젝트와 셸 실행 상태를 반환합니다. |
 | `POST /api/servers`, `POST /api/connections` | 새 항목을 등록합니다. |
 | `/api/servers/{id}`, `/api/connections/{id}` | `PUT`으로 전체 항목을 수정하고 `DELETE`로 삭제합니다. |
@@ -58,21 +60,48 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 
 ## 기본 검사
 
-[설치](../README.md#설치)에서 만든 가상환경을 사용합니다. 운영 설정이 없어도 테스트할 수 있습니다.
-일반 사용자 계정과 Node.js가 필요합니다. SSH 통합 검사에는 `sshd`, `ssh`, `ssh-keygen`,
+테스트와 개발 의존성 목록은 Git 저장소에만 있습니다. 일반 사용자로 저장소 루트에서 실행하세요.
+[설치](../README.md#설치)에서 만든 가상환경을 사용하거나, `.venv`가 없으면
+`uv venv --python 3.10 .venv`로 만드세요. 운영 설정 없이도 테스트할 수 있습니다.
+
+`uv`와 Node.js가 필요합니다. SSH 통합 검사에는 `sshd`, `ssh`, `ssh-keygen`,
 `ssh-agent`, `ssh-add`를 준비하세요. pytest는 저장소 사본에 임시 설정과 키를 만들고
 루프백에서 W-Term과 테스트용 SSH 서버를 실행합니다.
 
 ```bash
 uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
 .venv/bin/python -m pytest
-.venv/bin/python -m py_compile server/*.py
+.venv/bin/python -m py_compile server/*.py scripts/*.py
+(for file in install.sh start.sh stop.sh scripts/*.sh; do bash -n "$file" || exit 1; done)
 (for file in static/app.js static/modules/*.js; do node --check "$file" || exit 1; done)
 git diff --check
 ```
 
-[GitHub Actions](../.github/workflows/ci.yml)는 PR과 `main` 푸시에서 정적 검사,
-macOS·Ubuntu의 Python 3.10 테스트, Ubuntu의 systemd 설치·재기동·제거 검사를 실행합니다.
+## 배포 파일 생성과 설치 검사
+
+저장소 루트의 [VERSION](../VERSION)에 `2.0.0`처럼 접두사 없이 버전을 적습니다.
+새 서버 모듈이나 정적 파일을 추가하면 [배포 목록](../scripts/package_release.py)도 갱신하세요.
+
+```bash
+.venv/bin/python scripts/package_release.py
+WTERM_RELEASE_DIR=dist .venv/bin/python -m pytest tests/check_install.py
+```
+
+`dist/`에 Linux용 `.tar.gz`, macOS용 `.zip`, 두 파일의 `SHA256SUMS`가 생성됩니다.
+생성기는 현재 작업 폴더의 파일을 사용하므로 게시할 파일은 [릴리즈 절차](release-checklist.md#릴리즈-절차)에 따라
+병합된 커밋의 CI에서 받으세요. 압축 파일에는 공통 실행 파일, 해당 운영체제의 서비스 설치 스크립트,
+설정 예시, 사용 문서, 라이선스와 고지가 들어갑니다.
+
+설치 검사는 기본 pytest 실행에 포함되지 않습니다. [설치 검사](../tests/check_install.py)는 두 체크섬을
+확인하고 현재 운영체제의 압축 파일과 저장소 사본에서 각각 `uv`로 가상환경을 만듭니다.
+가상 터미널에서 비밀번호를 입력한 뒤 로그인, 재설치 시 설정 보존, 비밀번호 변경 후 로그인을 확인합니다.
+CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_RELEASE_DIR`에 두 압축 파일과
+`SHA256SUMS`가 있는 폴더를 지정하세요. 이 변수를 생략하면 임시 폴더에 압축 파일을 새로 만듭니다.
+
+[GitHub Actions](../.github/workflows/ci.yml)는 PR과 `main` 푸시에서 정적 검사 후 Ubuntu에서
+두 압축 파일과 체크섬을 한 번 생성해 `wterm-installers`로 보관합니다. Ubuntu와 macOS에서
+이 파일로 설치 검사와 Python 3.10 테스트를 진행합니다. 별도 Ubuntu 작업에서는 Linux 압축 파일을
+공백이 있는 경로에 풀고 Python 3.13으로 systemd 등록, 기동, 비정상 종료 후 복구, 정상 종료와 제거를 확인합니다.
 
 ## 브라우저 검사
 
@@ -92,4 +121,4 @@ export NODE_PATH="$PWD/run/browser-tools/node_modules"
 ```
 
 실제 기기에서 확인할 입력과 화면 동작은 [출시 전 점검표](release-checklist.md)에 있습니다.
-이전 측정 결과는 [브라우저 검증 기록](verification.md)과 [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)을 참고하세요.
+이전 측정 결과는 [설치와 브라우저 검증 기록](verification.md)과 [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)을 참고하세요.

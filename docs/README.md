@@ -13,17 +13,19 @@
 
 ## 배포하고 운영하기
 
+이전 버전을 쓰고 있다면 [기존 설치 업데이트](operations.md#기존-설치-업데이트)를 먼저 확인하세요.
+W-Term이 직접 HTTPS를 처리했다면 [웹서버로 전환](reverse-proxy.md#기존-자체-https에서-전환)해야 합니다.
+
 1. [접근 범위와 계정 권한](security.md)을 확인하고 [앞단 웹서버에서 HTTPS와 WebSocket 전달](reverse-proxy.md)을 설정하세요.
 2. 계속 켜 둘 서버라면 [부팅 시 자동 시작](operations.md#부팅-시-자동-시작)을 설정하세요.
 3. [배포 점검표](release-checklist.md#배포-전-확인)로 로그인, 원격 셸 입력, 파일 전송을 확인하세요.
 
 문제가 생기면 [증상별 점검](operations.md#증상별-점검), [프록시 확인](reverse-proxy.md#연결-확인),
 [감사 로그와 사고 대응](security.md#감사-로그)을 참고하세요.
-기존 설치를 업데이트할 때는 [자체 HTTPS에서 전환](reverse-proxy.md#기존-자체-https에서-전환)과
-[연결 DB 백업과 복구](operations.md#연결-db-업데이트)를 먼저 확인하세요.
 
 ## 개발과 검증
 
 - [구조와 API, 테스트 실행](development.md) · [개발 규칙과 세션 동작](../AGENTS.md)
-- [출시 전 브라우저 점검](release-checklist.md#브라우저-검사-준비) · [한글 입력과 브라우저 검증 기록](verification.md) · [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)
+- [배포 파일 생성과 설치 검사](development.md#배포-파일-생성과-설치-검사) · [릴리즈 절차](release-checklist.md#릴리즈-절차) · [출시 전 브라우저 점검](release-checklist.md#브라우저-검사-준비)
+- [설치 파일 검증 기록](verification.md#설치-파일-검증) · [한글 입력과 브라우저 검증 기록](verification.md#한글-입력-문제) · [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)
 - [변경 이력](../CHANGELOG.md) · [라이선스](../LICENSE) · [외부 구성 요소 고지](../THIRD_PARTY_NOTICES.md)

@@ -3,8 +3,9 @@
 .codex/
 TODO.md
 .DS_Store
+._*
 *~
-*.swp
+*.sw[nop]
 
 # Python과 브라우저 테스트
 .venv/
@@ -14,7 +15,20 @@ __pycache__/
 node_modules/
 test-results/
 playwright-report/
-playwright/.auth/
+.auth/
+
+# 로컬 빌드와 GitHub Actions에서 내려받은 배포 파일
+/dist/
+/release-files/
+/wterm-installers/
+/wterm-installers.zip
+
+# 저장소 루트에 직접 받은 설치 파일과 압축을 푼 폴더
+/SHA256SUMS
+/wterm-[0-9]*-linux.tar.gz
+/wterm-[0-9]*-macos.zip
+/wterm-[0-9]*-linux/
+/wterm-[0-9]*-macos/
 
 # W-Term 실행 파일, 회전 로그, 미완료 전송
 logs/

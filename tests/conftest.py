@@ -47,10 +47,16 @@ PASSWORD_HASH = _cheap_hash(PASSWORD)
 
 # 서버 사본에 넣지 않을 것들. projects.json(운영 설정)이 절대 따라가면 안 된다.
 _COPY_IGNORE = shutil.ignore_patterns(
-    ".git", ".venv", ".claude", ".codex", "logs", "run", "data",
+    ".git", ".venv", ".claude", ".codex", "logs", "run", "data", "dist",
+    "release-files", "wterm-installers", "wterm-installers.zip", "SHA256SUMS",
+    "wterm-[0-9]*-linux", "wterm-[0-9]*-macos", "wterm-[0-9]*-linux.tar.gz", "wterm-[0-9]*-macos.zip",
+    ".DS_Store", "._*", "*~", "*.sw[nop]", "TODO.md",
     "__pycache__", "*.pyc", ".pytest_cache", "projects*.json*", "tests", ".github",
+    "*.sock", "*.pid", "*.log", "*.log.*", "wterm.out*", ".wterm-*.part",
     ".ssh", ".wterm", ".env", ".env.*", "*.pem*", "*.key", "*.key.*", "*.sqlite*",
-    "*.db", "*.db-*", "*.db.*", "node_modules", "test-results", "playwright-report",
+    "known_hosts*", "authorized_keys*", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    "ssh_host_*_key*", "*.ppk", "*.crt", "*.cer", "*.p12", "*.pfx",
+    "*.db", "*.db-*", "*.db.*", "node_modules", "test-results", "playwright-report", ".auth",
 )
 
 STARTUP_TIMEOUT = 30.0
@@ -200,7 +206,8 @@ def start_server(repo_copy, project_dir):
 
 
 def _spawn(
-    root: Path, cfg: dict, env_overrides: dict[str, str | None] | None
+    root: Path, cfg: dict, env_overrides: dict[str, str | None] | None,
+    *, python: Path | str = sys.executable,
 ) -> ServerHandle:
     env = dict(os.environ)
     # 데몬은 로그인 셸을 거치지 않지만, 테스트에서는 셸 세션이 어떤 셸을 띄우는지
@@ -218,7 +225,7 @@ def _spawn(
     out_path = root / "logs" / f"wterm-{cfg['port']}.out"
     out = out_path.open("wb")
     proc = subprocess.Popen(
-        [sys.executable, "-m", "server"],
+        [python, "-m", "server"],
         cwd=root, env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
     )
     out.close()

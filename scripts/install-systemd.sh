@@ -82,7 +82,7 @@ Wants=network-online.target
 Type=simple
 User=$RUN_USER
 WorkingDirectory=$REPO_DIR
-ExecStart=$REPO_DIR/.venv/bin/python -m server
+ExecStart="$REPO_DIR/.venv/bin/python" -m server
 Environment=PATH=$DAEMON_PATH
 Environment=HOME=$RUN_HOME
 Environment=LANG=ko_KR.UTF-8
