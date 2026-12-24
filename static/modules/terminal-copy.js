@@ -1,3 +1,12 @@
+// 브라우저가 명령을 거부하면 단축키나 기본 메뉴로 다시 복사할 수 있다.
+export function requestBrowserCopy() {
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  }
+}
+
 /* 전체 화면 프로그램의 선택 표시만으로는 브라우저의 copy 이벤트에 텍스트가 없다.
  * 클릭은 프로그램에 전달하고 드래그는 xterm의 기본 선택기로 처리한다. */
 export function installTerminalSelection(term, mac) {
@@ -6,9 +15,17 @@ export function installTerminalSelection(term, mac) {
   const capture = { capture: true, signal: events.signal };
   let pending;
 
+  // term.open()에서 등록한 xterm의 copy 리스너가 먼저 선택 내용을 채우고
+  // preventDefault()를 부른다. 그 전에 선택을 지우면 늦게 온 복사가 비어 버린다.
+  if (!mac) root.addEventListener("copy", event => {
+    if (event.clipboardData && event.defaultPrevented && term.hasSelection()) term.clearSelection();
+  }, { signal: events.signal });
+
   root.addEventListener("mousedown", down => {
-    if (!down.isTrusted || down.button !== 0 || down.shiftKey || down.altKey ||
+    if (!down.isTrusted || down.shiftKey || down.altKey ||
         down.metaKey || down.ctrlKey || !down.target.closest(".xterm-screen")) return;
+    const contextMenu = down.button === 2 && term.hasSelection();
+    if (down.button !== 0 && !contextMenu) return;
     if (term.buffer.active.type !== "alternate" ||
         !["any", "drag"].includes(term.modes.mouseTrackingMode)) return;
 
@@ -24,10 +41,13 @@ export function installTerminalSelection(term, mac) {
       pending.abort();
       root.dispatchEvent(new MouseEvent("mousedown", {
         bubbles: true, cancelable: true, view: window, detail: down.detail,
-        clientX: down.clientX, clientY: down.clientY, buttons: 1,
+        clientX: down.clientX, clientY: down.clientY, button: down.button, buttons: down.buttons,
         altKey: select && mac, shiftKey: select && !mac,
       }));
     }
+    // 더블클릭과 세 번 클릭은 xterm에서 단어와 줄을 선택한다. 선택 후 우클릭도
+    // 프로그램에 보내면 복사 메뉴가 뜨기 전에 xterm이 선택을 지워 버린다.
+    if (contextMenu || down.detail === 2 || down.detail === 3) return start(true);
     document.addEventListener("mousemove", move => {
       if (!(move.buttons & 1)) return pending.abort();
       if (Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) >= 3) start(true);
@@ -84,9 +104,8 @@ export function createCopyDialog(dialog) {
     }
     field.focus();
     // 사용자 클릭에서만 브라우저의 복사 명령을 실행한다. 클립보드를 읽지 않는다.
-    try {
-      if (document.execCommand("copy")) return close();
-    } catch { /* 브라우저 기본 메뉴로 복사할 수 있다. */ }
+    if (requestBrowserCopy()) return close();
+    // 브라우저 기본 메뉴로 복사할 수 있다.
     hint.textContent = "선택한 글자의 기본 메뉴에서 복사를 누르세요.";
   };
   return {

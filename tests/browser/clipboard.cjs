@@ -2,16 +2,16 @@
 const assert = require("node:assert/strict");
 const { BROWSER = "webkit", BROWSER_PATH, TEST_BASE, TEST_PWD } = process.env;
 
-async function check(browser, mac) {
+async function check(browser, platform) {
+  const mac = platform === "MacIntel";
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
-  await page.addInitScript(mac => {
-    const platform = mac ? "MacIntel" : "Win32";
+  await page.addInitScript(platform => {
     Object.defineProperty(navigator, "platform", {value: platform});
     Object.defineProperty(navigator, "userAgentData", {value: {platform}});
-  }, mac);
+  }, platform);
   await page.goto(TEST_BASE);
   await page.locator("#login-password").fill(TEST_PWD);
   await page.keyboard.press("Enter");
@@ -40,38 +40,97 @@ async function check(browser, mac) {
       send.call(this, data);
     };
     return new Promise(resolve => testTerm.write(
-      "\x1b[?1049h\x1b[?1003h\x1b[?1006h\x1b[?2004h\x1b[H\x1b[2Jtest-테스트-WT", resolve));
+      "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h" +
+      "\x1b[H\x1b[2Jtest-테스트-WT Codex", resolve));
   });
   const {x, y, w} = await page.evaluate(() => {
     const box = testTerm.element.querySelector(".xterm-screen").getBoundingClientRect();
     return {x: box.left + 1, y: box.top + box.height / testTerm.rows / 2, w: box.width / testTerm.cols};
   });
-  await page.mouse.move(x, y);
-  await page.evaluate(() => { window.sent = ""; });
-  await page.mouse.down();
-  await page.mouse.move(x + 14 * w, y, {steps: 8});
-  await page.mouse.up();
-  await page.mouse.move(x + 19 * w, y);
-  const copied = await page.evaluate(mac => {
+  async function drag() {
+    await page.mouse.move(x, y);
+    await page.evaluate(() => { window.sent = ""; });
+    await page.mouse.down();
+    await page.mouse.move(x + 14 * w, y, {steps: 8});
+    await page.mouse.up();
+    await page.mouse.move(x + 19 * w, y);
+    assert.equal(await page.evaluate(() => testTerm.getSelection()), "test-테스트-WT");
+  }
+  await page.evaluate(() => {
+    window.copies = [];
+    window.browserCopy = () => {
+      const copy = new Event("copy", {bubbles: true, cancelable: true});
+      Object.defineProperty(copy, "clipboardData", {value: {
+        setData(type, data) { if (type === "text/plain") copies.push(data); },
+      }});
+      return !document.activeElement.dispatchEvent(copy);
+    };
+  });
+  await drag();
+  if (!mac) {
+    // 단축키 자체가 복사를 요청해야 한다. 시스템 클립보드에 쓰지 않도록
+    // 브라우저 명령만 대체하고 기본 동작은 xterm의 키 처리 뒤에 차단한다.
+    await page.evaluate(() => {
+      document.execCommand = action => action === "copy" && browserCopy();
+      document.addEventListener("keydown", event => {
+        if (event.isTrusted && event.ctrlKey && event.code === "KeyC") {
+          window.cancelled = event.defaultPrevented;
+          event.preventDefault();
+        }
+      });
+    });
+    await page.keyboard.press("Control+c");
+    assert.deepEqual(await page.evaluate(() => ({
+      copies, sent, cancelled, selected: testTerm.hasSelection(),
+    })), {copies: ["test-테스트-WT"], sent: "", cancelled: true, selected: false});
+    await page.keyboard.press("Control+c");
+    assert.equal(await page.evaluate(() => window.sent), "\x03");
+    await drag();
+    await page.evaluate(() => {
+      document.execCommand = () => false;
+      window.copies = [];
+    });
+    await page.keyboard.press("Control+c");
+    assert.equal(await page.evaluate(() => window.cancelled), false);
+  }
+  const copied = await page.evaluate(async mac => {
     const key = new KeyboardEvent("keydown", {
-      key: "c", code: "KeyC", ctrlKey: !mac, metaKey: mac, bubbles: true, cancelable: true,
+      key: mac ? "c" : "ㅊ", code: "KeyC", keyCode: 67, ctrlKey: !mac, metaKey: mac,
+      bubbles: true, cancelable: true,
     });
     const allowed = testTerm.textarea.dispatchEvent(key);
-    let text;
-    const copy = new Event("copy", {bubbles: true, cancelable: true});
-    Object.defineProperty(copy, "clipboardData", {value: {
-      setData(type, data) { if (type === "text/plain") text = data; },
-    }});
-    testTerm.textarea.dispatchEvent(copy);
-    return {allowed, text, sent};
+    // 기본 copy 이벤트가 keydown과 다른 작업에서 도착해도 선택이 남아 있어야 한다.
+    await new Promise(resolve => setTimeout(resolve, 0));
+    browserCopy();
+    return {allowed, copies, sent};
   }, mac);
-  assert.deepEqual(copied, {allowed: true, text: "test-테스트-WT", sent: ""});
+  assert.deepEqual(copied, {allowed: true, copies: ["test-테스트-WT"], sent: ""});
+  assert.equal(await page.evaluate(() => testTerm.hasSelection()), mac);
+  await page.mouse.dblclick(x + 17 * w, y);
+  assert.equal(await page.evaluate(() => testTerm.getSelection()), "Codex");
+  await page.evaluate(() => { window.sent = ""; });
+  await page.mouse.click(x + 17 * w, y, {button: "right"});
+  assert.deepEqual(await page.evaluate(() => {
+    browserCopy();
+    return {text: copies.at(-1), sent};
+  }), {text: "Codex", sent: ""});
+  await page.mouse.click(x + 17 * w, y, {clickCount: 3});
+  assert.equal(await page.evaluate(() => testTerm.getSelection()), "test-테스트-WT Codex");
+  await page.evaluate(() => { window.sent = ""; });
   await page.mouse.click(x + 20 * w, y);
   const click = await page.evaluate(() => window.sent);
   assert.match(click, /\x1b\[<0;\d+;1M\x1b\[<0;\d+;1m/);
   await page.evaluate(() => { window.sent = ""; });
   await page.keyboard.press("Control+c");
   assert.equal(await page.evaluate(() => window.sent), "\x03");
+  await page.keyboard.down("Control");
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 10 * w, y, {steps: 4});
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  assert.match(await page.evaluate(() => window.sent), /\x1b\[<48;\d+;1M/);
+  assert.equal(await page.evaluate(() => testTerm.hasSelection()), false);
   const pasted = await page.evaluate(() => {
     window.sent = "";
     const paste = new Event("paste", {bubbles: true, cancelable: true});
@@ -106,7 +165,7 @@ async function check(browser, mac) {
 (async () => {
   const browser = await require("playwright")[BROWSER].launch({executablePath: BROWSER_PATH});
   try {
-    for (const mac of [true, false]) await check(browser, mac);
+    for (const platform of ["MacIntel", "Win32", "Linux x86_64"]) await check(browser, platform);
     console.log(BROWSER, "TUI selection, copy, mouse click, interrupt, paste and narrow copy dialog OK");
   } finally {
     await browser.close();

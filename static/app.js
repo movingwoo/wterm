@@ -4,7 +4,7 @@ import { createThemeController } from "./modules/theme.js";
 import { createKeyBar } from "./modules/key-bar.js";
 import { createFileBrowser } from "./modules/sftp.js";
 import { installWebkitIme } from "./modules/webkit-ime.js";
-import { createCopyDialog, installTerminalSelection } from "./modules/terminal-copy.js";
+import { createCopyDialog, installTerminalSelection, requestBrowserCopy } from "./modules/terminal-copy.js";
 import { createUpdates } from "./modules/updates.js";
 import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
@@ -850,7 +850,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     // 돼서다. navigator.clipboard.readText()는 클립보드 읽기 권한을 이 페이지에
     // 여는 것이고, 스크립트 주입이 곧 임의 명령 실행인 이 서버에서 주입된 코드에게
     // 사용자의 클립보드까지 얹어줄 이유가 없다. 여기서 클립보드에 닿는 것은 브라우저
-    // 자신뿐이고, 이 코드가 하는 일은 키를 가로채지 않겠다고 말하는 것뿐이다.
+    // 자신뿐이고, 기본 동작을 쓸 때 이 코드가 하는 일은 키를 가로채지 않겠다고
+    // 말하는 것뿐이다. 선택이 있는 Ctrl+C는 아래에서 브라우저에 먼저 복사를 요청한다.
     //
     // 잃는 것은 Ctrl+V의 원래 뜻인 readline quoted-insert(\x16)다. 이 도구를 쓰는
     // 자리에서 복붙보다 그쪽이 급한 경우는 없다. Ctrl+Shift+V는 원래도 브라우저가
@@ -869,11 +870,13 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       if (key === "v") return false;
       // 선택이 없을 때의 Ctrl+C는 여전히 인터럽트다. 선택이 있을 때만 복사로
       // 넘기고, 복사한 뒤에는 선택을 지운다 — 남겨두면 다음 Ctrl+C도 복사로
-      // 먹혀서 "인터럽트가 안 걸린다". 지우는 것을 미루는 것은 이 핸들러가
+      // 먹혀서 "인터럽트가 안 걸린다". 기본 동작에서 지우는 것을 미루는 것은 이 핸들러가
       // 끝난 뒤에야 브라우저가 copy 이벤트를 띄우고, xterm이 그때 선택 내용을
-      // 읽어가기 때문이다.
+      // 읽어가기 때문이다. xterm의 화면 선택은 브라우저의 텍스트 선택과 달라
+      // 기본 동작만으로는 copy 이벤트가 오지 않을 수 있다. 복사 리스너가 선택을
+      // 지운 경우에만 단축키의 기본 동작을 막아 두 번 복사되지 않게 한다.
       if (key === "c" && term.hasSelection()) {
-        setTimeout(() => term.clearSelection(), 0);
+        if (e.isTrusted && requestBrowserCopy() && !term.hasSelection()) e.preventDefault();
         return false;
       }
       return true;
