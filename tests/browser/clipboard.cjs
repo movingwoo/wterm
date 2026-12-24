@@ -5,6 +5,7 @@ const { BROWSER = "webkit", BROWSER_PATH, TEST_BASE, TEST_PWD } = process.env;
 async function check(browser, platform) {
   const mac = platform === "MacIntel";
   const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+  await page.clock.install();
   page.setDefaultTimeout(7000);
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
@@ -34,7 +35,10 @@ async function check(browser, platform) {
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
       if (typeof data === "string" && this.url.includes("/ws/") && JSON.parse(data).type === "input") {
-        window.sent += JSON.parse(data).data;
+        const input = JSON.parse(data).data;
+        window.sent += input;
+        // 'Codex'를 누르는 순간 화면을 바꾸는 프로그램을 모사한다.
+        if (input === "\x1b[<0;18;1M") testTerm.write("\x1b[1;16Hnew  ");
         return;
       }
       send.call(this, data);
@@ -106,20 +110,42 @@ async function check(browser, platform) {
   }, mac);
   assert.deepEqual(copied, {allowed: true, copies: ["test-테스트-WT"], sent: ""});
   assert.equal(await page.evaluate(() => testTerm.hasSelection()), mac);
-  await page.mouse.dblclick(x + 17 * w, y);
-  assert.equal(await page.evaluate(() => testTerm.getSelection()), "Codex");
+  // 1003 모드의 포인터 이동만 제외하고 첫 클릭부터 지연 전송까지 검사한다.
+  await page.mouse.move(x + 17 * w, y);
   await page.evaluate(() => { window.sent = ""; });
+  await page.mouse.dblclick(x + 17 * w, y, {delay: 40});
+  await page.clock.fastForward(600);
+  assert.deepEqual(await page.evaluate(() => ({
+    text: testTerm.getSelection(), sent,
+  })), {text: "Codex", sent: ""});
   await page.mouse.click(x + 17 * w, y, {button: "right"});
   assert.deepEqual(await page.evaluate(() => {
     browserCopy();
     return {text: copies.at(-1), sent};
   }), {text: "Codex", sent: ""});
   await page.mouse.click(x + 17 * w, y, {clickCount: 3});
-  assert.equal(await page.evaluate(() => testTerm.getSelection()), "test-테스트-WT Codex");
-  await page.evaluate(() => { window.sent = ""; });
+  await page.clock.fastForward(600);
+  assert.deepEqual(await page.evaluate(() => ({
+    text: testTerm.getSelection(), sent,
+  })), {text: "test-테스트-WT Codex", sent: ""});
   await page.mouse.click(x + 20 * w, y);
+  await page.clock.fastForward(600);
   const click = await page.evaluate(() => window.sent);
-  assert.match(click, /\x1b\[<0;\d+;1M\x1b\[<0;\d+;1m/);
+  assert.equal(click, "\x1b[<0;21;1M\x1b[<0;21;1m");
+  // 보류 중 입력을 받으면 클릭이 먼저 전달되고, 포커스를 잃으면 취소된다.
+  await page.evaluate(() => { window.sent = ""; });
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.press("a");
+  assert.equal(await page.evaluate(() => window.sent), click + "a");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.evaluate(() => {
+    testTerm.blur();
+    testTerm.focus();
+  });
+  await page.clock.fastForward(600);
+  assert.equal(await page.evaluate(() => window.sent), click + "a");
   await page.evaluate(() => { window.sent = ""; });
   await page.keyboard.press("Control+c");
   assert.equal(await page.evaluate(() => window.sent), "\x03");
