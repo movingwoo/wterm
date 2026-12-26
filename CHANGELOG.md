@@ -1,41 +1,83 @@
 # 변경 이력
 
-출시한 버전의 상세 내역은 [GitHub Releases](https://github.com/movingwoo/wterm/releases)에 있습니다.
-버전은 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다.
+2.0.2부터 이 문서의 버전별 내용을 [GitHub Releases](https://github.com/movingwoo/wterm/releases) 본문으로 사용합니다.
+버전은 [유의적 버전](https://semver.org/lang/ko/) 형식으로 표기합니다.
 
-## [미출시] — 2.0.1
+## [미출시]
 
-- 데스크톱에서 버튼이나 탭 드래그로 [최대 4개 창을 좌우·상하로 배치](docs/connections.md#화면-분할)할 수 있습니다.
-- 저장한 연결 한 개에서 **＋**로 독립적인 셸이나 SFTP 탭을 여러 개 열 수 있습니다.
-  실행 중인 셸은 번호별로 재접속하거나 종료할 수 있습니다.
-- [SFTP 파일 목록](docs/connections.md#파일-전송)에서 여러 파일을 정렬하고 선택해 한 번에 올리거나
-  압축 없이 각각 받을 수 있습니다. 전송 목록에서 파일별 취소와 실패한 파일 재시도를 지원합니다.
-- 파일 탭에서 [이름 변경, 폴더 생성, 삭제, 속성 확인과 권한 변경](docs/connections.md#원격-파일-관리)이 가능합니다.
+## [2.0.2] — 2026-12-26
+
+### 터미널과 파일 탭을 최대 네 창에 배치
+
+- 폭 900px 이상인 데스크톱에서 **분할**로 원하는 창만 좌우나 위아래로 나눌 수 있습니다.
+  예를 들어 왼쪽에는 작업 셸을 두고 오른쪽 위에는 로그, 아래에는 SFTP 파일 목록을 띄울 수 있습니다.
+- 탭을 끌거나 **이동**을 누르면 [배치할 위치를 미리 볼 수 있습니다](https://github.com/movingwoo/wterm/blob/v2.0.2/docs/connections.md#화면-분할).
+  탭을 더블클릭하면 해당 창이 최대화되고, 다시 더블클릭하면 원래 배치와 비율로 돌아옵니다.
+  탭을 옮기거나 창을 합쳐도 셸과 파일 전송은 계속됩니다.
+
+### SFTP 파일 관리와 다중 전송
+
+- 경로를 직접 입력해 폴더를 열고 이름·크기·수정일로 목록을 정렬할 수 있습니다.
+- 여러 파일을 선택해 [한 번에 올리거나 내려받을 수 있습니다](https://github.com/movingwoo/wterm/blob/v2.0.2/docs/connections.md#파일-전송).
+  파일은 순서대로 전송하며 다운로드할 때는 압축 없이 원래 이름으로 하나씩 받습니다.
+  **전송 목록**에서 파일별로 취소하거나 실패한 파일만 다시 시도할 수 있습니다.
+- 우클릭이나 **⋯** 메뉴에서 [폴더 생성, 이름 변경, 속성 확인과 권한 변경](https://github.com/movingwoo/wterm/blob/v2.0.2/docs/connections.md#원격-파일-관리)을 할 수 있습니다.
+  일반 파일과 빈 폴더만 확인 후 삭제할 수 있습니다. 목록을 연 뒤 원격 폴더의 실제 경로가 바뀌면 작업을 중단합니다.
+
+### 터미널 복사 오류 수정
+
+- Windows와 Linux에서 `Ctrl+C`를 눌렀을 때 선택이 먼저 풀려 복사되지 않던 문제를 고쳤습니다.
+  복사 후 선택이 해제되므로 다음 `Ctrl+C`로 실행 중인 명령을 중단할 수 있습니다.
+- Codex·Claude 같은 전체 화면 프로그램에서 더블클릭으로 단어를, 세 번 클릭으로 한 줄을 선택할 때
+  첫 클릭이 프로그램에 전달돼 화면이 바뀌던 문제를 고쳤습니다. 선택한 글자는 우클릭 메뉴로도 복사할 수 있습니다.
+
+### 설치와 업데이트
+
+- **처음 설치**할 때는 `wterm-2.0.2-linux.tar.gz` 또는 `wterm-2.0.2-macos.zip`과 `SHA256SUMS`를 받아
+  [설치 안내](https://github.com/movingwoo/wterm/blob/v2.0.2/README.md#설치)를 따라 주세요.
+- **2.0.1 배포판**은 W-Term 밖의 터미널에서 설치 폴더로 이동해 [`./update.sh`를 실행](https://github.com/movingwoo/wterm/blob/v2.0.2/docs/operations.md#업데이터)하세요.
+  서버가 재시작되면 모든 셸과 파일 전송이 종료되므로 먼저 작업을 저장하고 전송을 마치세요.
+- **2.0.0 이하 배포판**은 [설정과 연결 DB를 새 설치 폴더로 옮기세요](https://github.com/movingwoo/wterm/blob/v2.0.2/docs/operations.md#기존-설치-업데이트).
+
+[2.0.1과 전체 변경 사항 비교](https://github.com/movingwoo/wterm/compare/v2.0.1...v2.0.2)
+
+## [2.0.1] — 2026-12-23
+
+### 연결과 터미널
+
+- 저장한 연결 하나에서 **＋**로 독립적인 셸이나 SFTP 탭을 여러 개 열 수 있습니다.
+  실행 중인 셸은 번호별로 재접속하거나 종료할 수 있습니다. 서버 재시작이나 백업 복구 후에도 추가 셸 번호를 재사용하지 않습니다.
+- 저장한 연결을 드래그하거나 방향키로 정렬하면 다른 기기와 서버 재시작 후에도 순서가 유지됩니다.
 - Codex·Claude 전체 화면에서 드래그한 글자가 복사되지 않는 문제를 수정했습니다.
   터치 화면에서는 **복사**로 현재 화면의 글자를 선택할 수 있습니다.
-- 저장한 연결을 드래그하거나 방향키로 정렬하면 다른 기기와 서버 재시작 후에도 순서가 유지됩니다.
-- 사이드바에 버전과 선택형 자동 확인을 추가했습니다. 2.0.1부터 배포판에
-  [업데이트와 백업 복구 도구](docs/operations.md#업데이터)가 포함됩니다.
-  2.0.0 배포판은 [기존 설치 업데이트](docs/operations.md#기존-설치-업데이트) 절차로 옮기세요.
 - 콘솔이 없는 macOS 환경에서 `nohup` 실행 실패로 서버를 시작할 수 없던 문제를 수정했습니다.
+
+### 설치와 업데이트
+
+- 사이드바에서 새 버전을 확인하거나 자동 확인을 켤 수 있습니다.
+- 2.0.1부터 배포판에 [업데이트와 백업 복구 도구](https://github.com/movingwoo/wterm/blob/v2.0.1/docs/operations.md#업데이터)를 포함합니다.
+  설치 도중 중단되면 `./update.sh --recover`로 이전 버전을 복구할 수 있습니다.
+- 2.0.0 배포판에서는 [설정과 연결 DB를 옮기고 서비스 경로를 갱신](https://github.com/movingwoo/wterm/blob/v2.0.1/docs/operations.md#기존-설치-업데이트)하세요.
+
+[2.0.0과 전체 변경 사항 비교](https://github.com/movingwoo/wterm/compare/v2.0.0...v2.0.1)
 
 ## [2.0.0] — 2026-12-23
 
 ### 업데이트 전 확인
 
 - 자체 HTTPS와 인증서 관리를 종료했습니다. 기존 `tls_certfile` 또는 `tls_keyfile`이 남아 있으면
-  설치 중 설정 검증과 서버 기동이 실패합니다. [HTTPS 전환 절차](docs/reverse-proxy.md#기존-자체-https에서-전환)를 확인하세요.
+  설치 중 설정 검증과 서버 기동이 실패합니다. [HTTPS 전환 절차](https://github.com/movingwoo/wterm/blob/v2.0.0/docs/reverse-proxy.md#기존-자체-https에서-전환)를 확인하세요.
 - Claude·Codex 전용 실행과 대화 기록 조회를 제거했습니다. 필요한 CLI는 셸에서 직접 실행하세요.
   기존 프로젝트의 `env`는 유지되며 `args`는 적용되지 않습니다. 터미널은 `mode=attach`만 지원합니다.
 - 1.4.1의 프로젝트는 **기존 프로젝트**에서 열 수 있습니다. 개발 버전에서 연결을 저장했다면
-  [기존 DB를 백업](docs/operations.md#연결-db-업데이트)하세요. 첫 기동 때 전용 CLI 연결이 로컬 셸 또는 SSH로 전환됩니다.
+  [기존 DB를 백업](https://github.com/movingwoo/wterm/blob/v2.0.0/docs/operations.md#연결-db-업데이트)하세요. 첫 기동 때 전용 CLI 연결이 로컬 셸 또는 SSH로 전환됩니다.
 
 ### 설치와 사용
 
 - Linux용 `.tar.gz`와 macOS용 `.zip`에 각 운영체제의 자동 시작 스크립트를 포함합니다.
-  `./install.sh`로 [설치와 로그인 비밀번호 설정](README.md#설치)을 함께 진행하고
+  `./install.sh`로 [설치와 로그인 비밀번호 설정](https://github.com/movingwoo/wterm/blob/v2.0.0/README.md#설치)을 함께 진행하고
   `./install.sh --set-password`로 비밀번호를 변경할 수 있습니다.
-- [SSH·SFTP·로컬 셸 연결](docs/connections.md)을 저장하고 다른 기기에서도 같은 목록을 사용할 수 있습니다.
+- [SSH·SFTP·로컬 셸 연결](https://github.com/movingwoo/wterm/blob/v2.0.0/docs/connections.md)을 저장하고 다른 기기에서도 같은 목록을 사용할 수 있습니다.
   SSH 터미널과 SFTP 파일 탭을 나란히 열어 파일을 전송할 수 있습니다.
 - Safari의 한국어 화면 키보드에서 자모와 조합한 글자가 중복 입력되던 문제를 수정했습니다.
 - 부팅 시 설정한 IP 주소가 아직 준비되지 않았다면 서버가 최대 180초 동안 기다립니다.
@@ -96,7 +138,9 @@ ssh 원격 프로젝트, 자체 HTTPS(무중단 인증서 리로드), 부팅 자
 서버가 판정하는 토큰 만료와 즉시 로그아웃, CSP를 포함한 응답 헤더, 90일 감사 로그
 (터미널 내용은 남기지 않음), 선택적 유휴 세션 종료.
 
-[미출시]: https://github.com/movingwoo/wterm/compare/v2.0.0...main
+[미출시]: https://github.com/movingwoo/wterm/compare/v2.0.2...main
+[2.0.2]: https://github.com/movingwoo/wterm/releases/tag/v2.0.2
+[2.0.1]: https://github.com/movingwoo/wterm/releases/tag/v2.0.1
 [2.0.0]: https://github.com/movingwoo/wterm/releases/tag/v2.0.0
 [1.4.1]: https://github.com/movingwoo/wterm/releases/tag/v1.4.1
 [1.4.0]: https://github.com/movingwoo/wterm/releases/tag/v1.4.0
