@@ -880,32 +880,64 @@ body.split .pane-head { display: flex; }
 body.session-open.files-active #key-bar { display: none; }
 .tab-agent.sftp { color: var(--ok); }
 .term-host.sftp {
+  container: sftp / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 12px;
+  padding: 0;
+  overflow: auto;
   font-size: 13px;
+  --file-row: 26px;
+  --file-check: 34px;
+  --file-gutter: 0px;
+  --file-control: 28px;
 }
-.sftp-tools, .sftp-footer, .sftp-list > div {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.sftp-tools, .sftp-footer { flex-wrap: wrap; }
+.term-host.sftp [hidden] { display: none; }
+/* 접힌 사이드바의 손잡이 뒤에 체크박스가 가려지지 않게 한다. */
+body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
 .sftp button {
   font: inherit;
   border: 1px solid var(--surface-hover);
   background: var(--surface);
   color: var(--text);
   border-radius: 6px;
-  padding: 7px 10px;
+  padding: 0 9px;
+  min-height: var(--file-control);
   cursor: pointer;
+  white-space: nowrap;
 }
 .sftp button:not(:disabled):hover { background: var(--surface-hover); }
 .sftp button:disabled { opacity: .55; cursor: default; }
 .sftp button:active { transform: translateY(1px); }
-.sftp-tools > button:last-of-type { margin-left: auto; color: var(--accent); }
-.sftp-path:empty { display: none; }
+.sftp :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sftp-tools, .sftp-footer, .sftp-conflict, .sftp-queue > div, .sftp-queue li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+}
+.sftp-tools, .sftp-footer, .sftp-conflict { flex: none; }
+.sftp-tools { border-bottom: 1px solid var(--surface); }
+.sftp-tools .sftp-save:not(:disabled), .sftp-dialog button[type=submit]:not(.danger) {
+  color: var(--bg-deep);
+  border-color: var(--accent);
+  background: var(--accent);
+  font-weight: 600;
+}
+.sftp-tools .sftp-save:not(:disabled):hover,
+.sftp-dialog button[type=submit]:not(.danger):hover { background: var(--accent-alt); }
+.sftp .sftp-more { min-width: var(--file-control); font-size: 17px; padding-inline: 5px; }
+.sftp-path {
+  min-width: 0;
+  min-height: var(--file-control);
+  flex: 1;
+  color: var(--text);
+  background: var(--bg-sunken);
+  border: 1px solid var(--surface);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font: 12px/16px Menlo, monospace;
+}
+.sftp-login { padding: 12px; }
 .sftp-trust:not([hidden]) {
   display: grid;
   gap: 12px;
@@ -924,30 +956,208 @@ body.session-open.files-active #key-bar { display: none; }
 .sftp-trust code { color: var(--warn); user-select: all; }
 .sftp-trust > div { display: flex; gap: 8px; justify-content: flex-end; }
 .sftp-trust button:last-child { color: var(--accent); font-weight: 600; }
-.sftp-path {
-  background: var(--bg-sunken);
-  border-radius: 6px;
-  padding: 9px 10px;
-  overflow-wrap: anywhere;
-  max-height: 25%;
-  overflow: auto;
-}
-.sftp-list { flex: 1; overflow: auto; }
-.sftp-list > div { padding: 7px 4px; border-bottom: 1px solid var(--surface); }
-.sftp-list small { font-size: 12px; color: var(--text-dim); }
-.sftp-list > div > :first-child, .sftp-footer > span {
-  overflow-wrap: anywhere;
+/* 폴더가 바뀌거나 전송 목록이 펼쳐져도 열 제목은 스크롤 영역 상단에 남는다. */
+.sftp-list {
   flex: 1;
-  min-width: 0;
-  white-space: pre-wrap;
+  min-height: calc(2 * var(--file-row));
+  overflow: auto;
+  scroll-padding-top: var(--file-row);
 }
-.sftp-list > div > button:first-child { text-align: left; color: var(--info); }
-.sftp-footer { color: var(--text-dim); }
-.sftp-footer progress { accent-color: var(--accent); max-width: 35%; }
+.sftp-list table {
+  width: 100%;
+  min-width: 204px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+.sftp-list th, .sftp-list td {
+  height: var(--file-row);
+  padding: 0 7px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sftp-list th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-sunken);
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: inset 0 -1px var(--surface-hover);
+}
+.sftp-list :is(th, td):first-child {
+  width: calc(var(--file-check) + var(--file-gutter));
+  padding: 0 0 0 var(--file-gutter);
+}
+.sftp-list :is(th, td):nth-child(3) { width: 90px; text-align: right; }
+.sftp-list th:nth-child(4) { width: 145px; }
+.sftp-list th:nth-child(5) { width: 66px; }
+.sftp-list th:nth-child(6) { width: 110px; }
+.sftp-list label {
+  display: grid;
+  place-items: center;
+  height: var(--file-row);
+  cursor: pointer;
+}
+.sftp input[type=checkbox] { width: 14px; height: 14px; accent-color: var(--accent); cursor: pointer; }
+.sftp-list button {
+  padding: 0;
+  min-height: var(--file-row);
+  width: 100%;
+  background: none;
+  border: none;
+  text-align: inherit;
+  color: inherit;
+}
+.sftp-list th[aria-sort=ascending] button::after { content: " ▴"; color: var(--accent); }
+.sftp-list th[aria-sort=descending] button::after { content: " ▾"; color: var(--accent); }
+.sftp-list tbody tr { cursor: default; }
+.sftp-list tbody tr:hover { background: var(--surface); }
+.sftp-list tbody tr.chosen { background: var(--selection-bg); box-shadow: inset 2px 0 var(--accent); }
+.sftp-list td:nth-child(n+3) { color: var(--text-dim); font-size: 12px; }
+.sftp-list .sftp-name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  white-space: pre;
+  color: var(--text);
+  unicode-bidi: isolate;
+}
+.sftp-list .sftp-name span { overflow: hidden; text-overflow: ellipsis; }
+.sftp-list .sftp-name .extension { flex: none; max-width: 42%; }
+.sftp-list .sftp-name::before {
+  content: "";
+  flex: none;
+  width: 10px;
+  height: 12px;
+  border: 1px solid var(--text-dim);
+  border-radius: 2px;
+  margin-right: 8px;
+}
+.sftp-list .folder .sftp-name { color: var(--info); }
+.sftp-list .folder .sftp-name::before {
+  width: 13px;
+  height: 10px;
+  background: var(--info);
+  border: none;
+  box-shadow: -3px -4px 0 -2px var(--info);
+}
+.sftp-list .sftp-name:not(:disabled):hover { background: none; text-decoration: underline; }
+.sftp.dropping .sftp-list { outline: 2px dashed var(--accent); outline-offset: -3px; }
+.sftp .danger, .sftp .failed, .sftp .failed .sftp-name { color: var(--danger); }
+.sftp-issue { float: left; font-weight: 700; padding-right: 5px; }
+.sftp-rename, .sftp-dialog input:not([type=checkbox]) {
+  background: var(--bg-sunken);
+  color: var(--text);
+  font: inherit;
+  border: 1px solid var(--surface-hover);
+  border-radius: 4px;
+  padding: 6px;
+  width: 100%;
+}
+.sftp-rename { height: var(--file-row); padding: 0 4px; }
+.sftp-menu {
+  position: absolute;
+  z-index: 3;
+  display: grid;
+  gap: 3px;
+  padding: 5px;
+  width: min(156px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  background: var(--bg-sunken);
+  border: 1px solid var(--surface-active);
+  border-radius: 9px;
+  box-shadow: 0 5px 16px var(--shadow);
+}
+.sftp-menu button { text-align: left; border: none; background: none; }
+.sftp-menu button:disabled { color: var(--text-dim); }
+.sftp-dialog form { display: grid; gap: 14px; padding: 18px; overflow-wrap: anywhere; }
+.sftp-dialog p, .sftp-dialog dt { color: var(--text-dim); }
+.sftp-dialog dl { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 6px; }
+.sftp-dialog dd, .sftp-dialog li, .sftp-location { white-space: pre-wrap; user-select: text; }
+.sftp-dialog ul { list-style: none; max-height: 32dvh; overflow: auto; padding: 8px; background: var(--bg-sunken); }
+.sftp-dialog li { padding: 3px; }
+.sftp-dialog footer button { min-height: max(36px, var(--file-control)); }
+.sftp-modes {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 1.2fr repeat(3, 1fr);
+  align-items: center;
+  text-align: center;
+  border: none;
+  padding: 6px;
+  background: var(--bg-sunken);
+}
+.sftp-modes label { display: grid; place-items: center; min-height: var(--file-control); cursor: pointer; }
+.sftp-octal { display: grid; grid-template-columns: auto 80px; align-items: center; }
+.sftp-conflict { background: var(--warn-bg); color: var(--warn); flex-wrap: wrap; }
+.sftp-conflict span { flex: 1 1 140px; overflow-wrap: anywhere; }
+.sftp-queue {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  border-top: 1px solid var(--surface-hover);
+  background: var(--bg-sunken);
+}
+.sftp-queue > div { position: sticky; top: 0; justify-content: flex-end; background: var(--bg-sunken); flex-wrap: wrap; }
+.sftp-queue li { border-top: 1px solid var(--surface); font-size: 12px; }
+.sftp-queue li > span:first-child, .sftp-footer > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sftp-queue li span:nth-child(2) { max-width: 53%; overflow-wrap: anywhere; }
+.sftp-footer {
+  min-height: 30px;
+  padding-block: 3px;
+  border-top: 1px solid var(--surface-hover);
+  color: var(--text-dim);
+  background: var(--bg-sunken);
+  font-size: 12px;
+}
+.sftp-footer progress { accent-color: var(--accent); max-width: 22%; height: 10px; }
+.sftp-footer { flex-wrap: wrap; }
+.sftp-selected { font: inherit; color: var(--text); }
+.sftp[aria-busy=true] .sftp-selected { display: none; }
+.sftp-footer > span { min-width: min(100%, 90px); white-space: normal; overflow-wrap: anywhere; }
+.sftp-footer:has(button:not([hidden])) > span { flex-basis: 100px; }
+.sftp-footer:has(button:not([hidden])) button { padding-inline: 7px; }
+.sftp-footer:has(progress:not([hidden])) > span { display: flex; white-space: pre; }
+.sftp-current { overflow: hidden; text-overflow: ellipsis; }
+@container sftp (max-width: 720px) {
+  .sftp-list :is(td, th):nth-child(6) { display: none; }
+}
+@container sftp (max-width: 560px) {
+  .sftp-list :is(td, th):nth-child(5) { display: none; }
+  .sftp-tools { flex-wrap: wrap; }
+  .sftp-tools .sftp-path { flex: 1 0 calc(100% - 180px); }
+  .sftp-tools .sftp-save { flex-grow: 1; }
+}
+@container sftp (max-width: 440px) {
+  .sftp-list :is(td, th):nth-child(4) { display: none; }
+  .sftp-tools { padding-inline: 5px; gap: 4px; }
+  .sftp-tools button { padding-inline: 7px; }
+  .sftp-footer progress { display: none; }
+}
+@container sftp (max-width: 280px) {
+  .sftp .sftp-tools .sftp-path { flex: 1 0 100%; order: -1; }
+  .sftp-list :is(th, td):nth-child(3) { width: 62px; }
+  .sftp-queue li { flex-wrap: wrap; }
+  .sftp-queue li > span:first-child { flex-basis: 100%; }
+}
 @media (pointer: coarse), (max-width: 640px) {
-  .sftp button { min-height: 44px; }
-  .sftp-list > div { flex-wrap: wrap; }
-  .sftp-list > div > :first-child { min-width: 30%; }
+  body.sidebar-collapsed .term-host.sftp { --file-gutter: 24px; }
+  .term-host.sftp { --file-row: 44px; --file-check: 44px; --file-control: 44px; }
+  .sftp-path, .sftp .sftp-rename, .sftp-dialog input:not([type=checkbox]) { font-size: 16px; }
+  .sftp-footer { padding-bottom: max(3px, env(safe-area-inset-bottom)); }
 }
 
 /* 창마다 하나인 검색 상자. term-stack 위에 겹쳐야 열고 닫을 때 PTY 크기가 바뀌지

@@ -16,12 +16,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import asyncssh
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from conftest import PASSWORD, free_port
 from server.auth import AuthManager
 from server.config import Project
-from server.sftp import FileTab, _cleanup, _connect
+from server.sftp import FileTab, RequestError, _cleanup, _connect
 from test_ws import end_shell, recv_until, send_line, status_message, ws_connect
 
 URL = "/api/sftp/ws?project=demo"
@@ -197,6 +198,171 @@ def wait_clean(data):
         time.sleep(0.02)
 
 
+def test_sftp_typed_paths(remote):
+    server, data = remote
+    nested = data / "한글 폴더" / "sub"
+    nested.mkdir(parents=True)
+    (nested / "file").write_text("keep")
+    with ws_connect(server, URL, token=server.login()) as ws:
+        assert response(ws)["path"] == str(data)
+        for path, expected in [
+            ("한글 폴더/sub", nested),
+            ("../..", data),
+            (str(nested) + "/", nested),
+            (str(data), data),
+            ("~/" + str(nested.relative_to(Path.home())), nested),
+        ]:
+            result = request(ws, "cd", path=path)
+            assert result["path"] == str(expected)
+        for invalid in ["", " ", None, 0, "a\0b", "a\nb", "a\rb"]:
+            assert request(ws, "cd", path=invalid)["code"] == "invalid-path"
+        assert request(ws, "cd", path="..", name="file")["code"] == "invalid-path"
+        assert request(ws, "cd", name="../..")["code"] == "invalid"
+        for path in ["missing", "file"]:
+            assert request(ws, "cd", path=path)["type"] == "error"
+            assert request(ws, "list")["path"] == str(nested)
+        assert request(ws, "delete", name=str(nested / "file"), confirm=True, directory=False)["code"] == "invalid"
+        assert (nested / "file").read_text() == "keep"
+
+
+def test_replaced_directory_requires_review(remote):
+    server, data = remote
+    current, other, saved = (data / name for name in ("current", "other", "saved"))
+    for folder in (current, other):
+        folder.mkdir()
+        (folder / "item").write_text(folder.name)
+        (folder / "item").chmod(0o600)
+    with ws_connect(server, URL, token=server.login()) as ws:
+        response(ws)
+        assert request(ws, "cd", path="current")["path"] == str(current)
+        current.rename(saved)
+        current.symlink_to(other, target_is_directory=True)
+        for op, args in [
+            ("delete", dict(directory=False, confirm=True)),
+            ("chmod", dict(mode=0o777)),
+            ("rename", dict(new_name="renamed")),
+            ("mkdir", dict(name="created")),
+            ("put", dict(size=1, overwrite=True)),
+            ("get", {}),
+        ]:
+            result = request(ws, op, **{"name": "item", **args})
+            assert result == {"type": "error", "code": "directory-changed"}
+        assert request(ws, "list")["path"] == str(other)
+    for folder, content in ((other, "other"), (saved, "current")):
+        assert list(folder.iterdir()) == [folder / "item"]
+        assert (folder / "item").read_text() == content
+        assert (folder / "item").stat().st_mode & 0o777 == 0o600
+
+
+def test_upload_cannot_finish_or_cleanup_in_replaced_directory(remote):
+    server, data = remote
+    current, other, saved = (data / name for name in ("current", "other", "saved"))
+    current.mkdir()
+    other.mkdir()
+    (other / "item").write_text("keep")
+    with ws_connect(server, URL, token=server.login()) as ws:
+        response(ws)
+        assert request(ws, "cd", name="current")["path"] == str(current)
+        assert request(ws, "put", name="item", size=0, overwrite=True)["type"] == "ready"
+        part, = current.glob(".wterm-*.part")
+        decoy = other / part.name
+        decoy.write_text("other")
+        current.rename(saved)
+        current.symlink_to(other, target_is_directory=True)
+        ws.send(json.dumps({"type": "finish"}))
+        assert rejected(ws, 4411) == "directory-changed"
+    assert (other / "item").read_text() == "keep"
+    assert decoy.read_text() == "other"
+
+
+def test_file_management_and_metadata(remote):
+    server, data = remote
+    item = data / "관리 테스트.txt"
+    item.write_bytes(b"payload")
+    item.chmod(0o640)
+    with ws_connect(server, URL, token=server.login()) as ws:
+        row, = response(ws)["entries"]
+        assert row["name"] == item.name
+        assert row["mtime"] == int(item.stat().st_mtime)
+        assert row["permissions"] == 0o640
+        assert row["owner"] == str(item.stat().st_uid)
+        assert request(ws, "mkdir", name="자료")["type"] == "done"
+        assert request(ws, "mkdir", name="자료")["code"] == "exists"
+        assert request(ws, "rename", name="자료", new_name="새 자료")["type"] == "done"
+        folder = data / "새 자료"
+        assert folder.is_dir()
+        assert request(ws, "chmod", name=folder.name, mode=0o750)["type"] == "done"
+        assert folder.stat().st_mode & 0o777 == 0o750
+        assert request(ws, "chmod", name=item.name, mode=0o600)["type"] == "done"
+        assert item.stat().st_mode & 0o777 == 0o600
+        assert request(ws, "rename", name=item.name, new_name="변경.txt")["type"] == "done"
+        assert not item.exists() and (data / "변경.txt").read_bytes() == b"payload"
+        for name, directory in [("변경.txt", False), (folder.name, True)]:
+            assert request(ws, "delete", name=name, directory=directory, confirm=True)["type"] == "done"
+        assert not request(ws, "list")["entries"]
+    log = (server.root / "logs/wterm-audit.log").read_text()
+    assert "관리 테스트.txt" not in log and "변경.txt" not in log
+
+
+def test_management_rejects_unsafe_changes(remote):
+    server, data = remote
+    original = data / "original"
+    original.write_bytes(b"original")
+    original.chmod(0o600)
+    other = data / "other"
+    other.write_bytes(b"other")
+    (data / "link").symlink_to(original)
+    folder = data / "folder"
+    folder.mkdir()
+    (folder / "keep").touch()
+    with ws_connect(server, URL, token=server.login()) as ws:
+        assert "link" not in {item["name"] for item in response(ws)["entries"]}
+        for bad in ["", " ", ".", "..", "/abs", "../outside", "a/b", "a\\b", "a\0", 123, None]:
+            assert request(ws, "mkdir", name=bad)["code"] == "invalid"
+            assert request(ws, "rename", name=original.name, new_name=bad)["code"] == "invalid"
+        for name in ["other", "folder", "link"]:
+            assert request(ws, "rename", name=original.name, new_name=name)["code"] == "exists"
+        for mode in [True, False, -1, 0o1000, 0o7777, "755", 12.5, None]:
+            assert request(ws, "chmod", name=original.name, mode=mode)["code"] == "invalid"
+        for name in ["link", "../original", "."]:
+            assert request(ws, "chmod", name=name, mode=0o777)["code"] == "invalid"
+            assert request(ws, "delete", name=name, directory=False, confirm=True)["code"] == "invalid"
+        for consent, kind in [(False, False), (1, False), (True, True), (True, 0)]:
+            assert request(ws, "delete", name=original.name, directory=kind, confirm=consent)["code"] == "invalid"
+        assert request(ws, "delete", name=folder.name, directory=True, confirm=True)["code"] == "rmdir"
+        assert request(ws, "put", name="pending", size=10)["type"] == "ready"
+        assert request(ws, "delete", name=original.name, directory=False, confirm=True)["code"] == "invalid"
+        wait_clean(data)
+        assert request(ws, "list")["type"] == "list"
+    assert (folder / "keep").is_file() and (data / "link").is_symlink()
+    assert original.read_bytes() == b"original" and other.read_bytes() == b"other"
+    assert original.stat().st_mode & 0o777 == 0o600
+
+
+def test_missing_file_attributes():
+    """목록에 없는 속성은 따로 조회하지 않고 미상으로 둔다."""
+    attrs = asyncssh.SFTPAttrs(type=asyncssh.FILEXFER_TYPE_REGULAR)
+
+    class Client:
+        async def realpath(self, path):
+            return path
+
+        async def scandir(self, path):
+            yield asyncssh.SFTPName(filename="item", attrs=attrs)
+
+        async def lstat(self, path):
+            return attrs
+
+    tab = FileTab(Client(), "/")
+    listing = asyncio.run(tab.listing("/"))
+    assert listing["entries"] == [{
+        "name": "item", "directory": False, "size": None, "mtime": None,
+        "permissions": None, "owner": None,
+    }]
+    with pytest.raises(RequestError, match="unsupported"):
+        asyncio.run(tab.change({"type": "chmod", "name": "item", "mode": 0o777}))
+
+
 def test_sftp_overwrite_and_cleanup(remote):
     server, data = remote
     original = data / "original.txt"
@@ -231,10 +397,20 @@ def test_sftp_failure_reasons(remote):
     ssh = data.parent / ".ssh"
     token = server.login()
     locked = data / "forbidden"
-    locked.mkdir(mode=0)
+    locked.mkdir()
+    protected = locked / "protected"
+    protected.write_text("keep")
+    protected.chmod(0o600)
     try:
         with ws_connect(server, URL, token=token) as ws:
             response(ws)
+            assert request(ws, "cd", name=locked.name)["entries"][0]["name"] == protected.name
+            locked.chmod(0)
+            assert request(ws, "chmod", name=protected.name, mode=0o777)["code"] == "denied"
+            locked.chmod(0o700)
+            assert protected.stat().st_mode & 0o777 == 0o600
+            assert request(ws, "cd", name="..")["path"] == str(data)
+            locked.chmod(0)
             assert request(ws, "cd", name=locked.name)["code"] == "denied"
             assert request(ws, "list")["type"] == "list"
     finally:
