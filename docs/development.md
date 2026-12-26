@@ -113,7 +113,8 @@ git diff --check
 
 ## 배포 파일 생성과 설치 검사
 
-저장소 루트의 [VERSION](../VERSION)에 `2.0.0`처럼 접두사 없이 버전을 적습니다.
+저장소 루트의 [VERSION](../VERSION)에 `v` 접두사 없이 `X.Y.Z` 형식으로 버전을 적습니다.
+배포 파일명은 이 값으로 정해집니다. [설치 안내](../README.md#설치)는 `SHA256SUMS`에서 파일명을 읽습니다.
 새 서버 모듈이나 정적 파일을 추가하면 [배포 목록](../scripts/package_release.py)도 갱신하세요.
 배포판마다 생성되는 `RELEASE.json`에 배포 파일별 SHA-256을 기록합니다.
 최상위 파일을 추가할 때는 [업데이터](../scripts/update.py)의 허용 경로도 확인하세요.

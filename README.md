@@ -1,44 +1,59 @@
 # W-Term
 
-** 프라이빗 웹 터미널**  
-브라우저에서 SSH, SFTP 사용을 위한 개인용 터미널입니다.
+브라우저에서 로컬 셸과 SSH 터미널을 열고 SFTP로 원격 파일을 관리하는 개인용 웹 터미널입니다.  
+데스크톱에서는 [화면을 최대 네 창으로 나눠](docs/connections.md#화면-분할) 작업 셸, 로그와 파일 목록을 함께 볼 수 있습니다.
+
+**W-Term은 실행 계정의 권한으로 명령을 실행합니다.**  
+다른 기기에서는 [내부망이나 VPN](docs/security.md)에서만 [HTTPS 리버스 프록시](docs/reverse-proxy.md)를 통해 접속하세요.
+
+[변경 이력](CHANGELOG.md) · [기존 설치 업데이트](#업데이트) · [전체 문서](docs/README.md)
 
 ## 설치
 
-보안을 위해 VPN 환경을 권장합니다.
-
-Linux 또는 macOS에서 [uv](https://docs.astral.sh/uv/getting-started/installation/)를 준비합니다.
-
-[GitHub Releases](https://github.com/movingwoo/wterm/releases)에서 사용할 운영체제의 압축 파일을 다운로드합니다.  
+Linux 또는 macOS에 [uv](https://docs.astral.sh/uv/getting-started/installation/)를 준비합니다.  
+[최신 릴리즈](https://github.com/movingwoo/wterm/releases/latest)에서 `SHA256SUMS`와 운영체제에 맞는 파일을 내려받습니다
 
 **Linux**
 
 ```bash
-tar -xzf wterm-2.0.1-linux.tar.gz
-cd wterm-2.0.1-linux && ./install.sh
+archive=$(awk '/-linux\.tar\.gz$/ {print $2}' SHA256SUMS)
+sha256sum --ignore-missing -c SHA256SUMS &&
+  tar -xzf "$archive" &&
+  cd "${archive%.tar.gz}"
 ```
 
 **macOS**
 
 ```bash
-unzip wterm-2.0.1-macos.zip
-cd wterm-2.0.1-macos && ./install.sh
+archive=$(awk '/-macos\.zip$/ {print $2}' SHA256SUMS)
+shasum -a 256 --ignore-missing -c SHA256SUMS &&
+  unzip "$archive" &&
+  cd "${archive%.zip}"
 ```
 
-압축을 풀었다면 해당 폴더에서 `./install.sh`를 실행합니다.
+### 시작과 첫 연결
 
-처음 설치 시 로그인 비밀번호를 등록합니다.
-[비밀번호를 변경](docs/configuration.md#로그인-비밀번호-변경)하려면 `./install.sh --set-password` 명령어를 사용합니다.
+압축을 푼 폴더에서 다음 명령을 실행하고 로그인 비밀번호를 설정합니다.
 
-필요 시 [부팅 시 자동 시작](docs/operations.md#부팅-시-자동-시작)을 설정할 수 있습니다.
+```bash
+./install.sh && ./start.sh
+```
 
-업데이트가 필요한 경우 사이드바에서 버전을 눌러 신규 버전을 확인합니다.  
-또는 터미널에서 `./update.sh`로 [설치하고 복구](docs/operations.md#업데이터)할 수 있습니다.
+같은 컴퓨터의 브라우저에서 [http://127.0.0.1:8877](http://127.0.0.1:8877)에 로그인합니다.  
+**연결 추가**에서 **로컬 셸**을 선택하고 저장한 뒤 연결 이름을 누르면 터미널이 열립니다.  
+[SSH와 SFTP 연결](docs/connections.md#연결-추가와-복제)도 같은 메뉴에서 추가할 수 있습니다.
 
-**W-Term은 실행 계정의 권한으로 명령을 실행합니다.**  
-다른 기기에서는 [내부망이나 VPN에서만 접속](docs/security.md)을 권장합니다.
+[시작과 종료](docs/operations.md#시작과-종료) · [부팅 시 자동 시작](docs/operations.md#부팅-시-자동-시작) · [로그인 비밀번호 변경](docs/configuration.md#로그인-비밀번호-변경)
 
-[연결과 파일 전송](docs/connections.md) · [전체 문서](docs/README.md)
+## 업데이트
+
+**업데이트 전에 모든 기기에서 작업을 저장하고 파일 전송을 마치세요.**  
+서버를 중지하면 열려 있는 셸과 파일 전송이 종료됩니다.
+
+- **배포판**에 `update.sh`와 `RELEASE.json`이 있으면 사이드바의 버전을 누르고 **지금 확인**을 선택합니다.
+  업데이트하려면 W-Term 밖의 터미널에서 설치 폴더로 이동해 [`./update.sh`를 실행](docs/operations.md#업데이터)합니다.
+- **업데이터가 없는 배포판**은 [설정과 연결 DB를 새 폴더로 옮기세요](docs/operations.md#기존-설치-업데이트).
+- **Git으로 설치한 경우** 로컬 변경을 보존하고 [Git으로 갱신](docs/operations.md#기존-설치-업데이트)하세요.
 
 ## 라이선스
 

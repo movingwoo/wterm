@@ -4,28 +4,63 @@
 
 ## 릴리즈 절차
 
-1. `hotfix/v2.0.1` 브랜치에서 [VERSION](../VERSION)과 [설치 안내](../README.md#설치)의 파일명을 맞춘다.
-   출시일이 정해지면 [변경 이력](../CHANGELOG.md)의 `## [미출시] — 2.0.1`을 빈 `## [미출시]`와
-   `## [2.0.1] — YYYY-MM-DD`로 나눈다. 하단의 미출시 비교 기준을 `v2.0.1...main`으로 바꾸고
-   `[2.0.1]`에 해당 버전의 GitHub Release 링크를 추가한다.
-2. [배포 파일 생성과 설치 검사](development.md#배포-파일-생성과-설치-검사)와 [배포 전 확인](#배포-전-확인)을 마친다.
+### 릴리즈 본문 작성
+
+**GitHub Release 본문은 [CHANGELOG.md](../CHANGELOG.md)의 해당 버전 내용을 그대로 사용한다.**
+버전 제목 다음 줄부터 다음 `## ` 제목 직전까지가 본문이다. 맨 아래의 링크 정의는 제외한다.
+
+1. 개발 중에는 `## [미출시]` 아래에 변경 사항을 모은다. 출시할 때는 직전 태그 이후의 변경과 대조하고
+   내용을 `## [X.Y.Z] — YYYY-MM-DD` 아래로 옮긴다. 맨 위에 빈 `## [미출시]`를 남긴다.
+2. 본문의 소제목은 `###`로 시작한다. 사용자에게 달라진 동작과 주의점, 설치·업데이트 방법,
+   직전 버전과의 비교 링크를 적는다. 문서 링크는 `https://github.com/movingwoo/wterm/blob/vX.Y.Z/README.md#설치`처럼
+   해당 태그를 가리키는 절대 주소를 본문에 직접 넣는다.
+3. 하단의 `[미출시]` 링크를 `compare/vX.Y.Z...main`으로 바꾸고 `[X.Y.Z]`에 `releases/tag/vX.Y.Z` 링크를 추가한다.
+   [VERSION](../VERSION)에는 같은 버전을 `v` 없이 적는다. [설치 안내](../README.md#설치)는 최신 릴리즈로 연결하므로 버전마다 수정할 필요가 없다.
+
+### 배포 파일 확인
+
+1. [배포 파일 생성과 설치 검사](development.md#배포-파일-생성과-설치-검사)와 [배포 전 확인](#배포-전-확인)을 마친다.
    릴리즈 PR에서 Ubuntu·macOS와 systemd 검사 결과를 확인하고 `main`에 병합한다.
-3. 병합 커밋의 CI 결과와 커밋 SHA를 대조한다. 해당 실행의 ID를 `RUN_ID`에 지정하고
-   `gh run download "$RUN_ID" -n wterm-installers -D release-files`로 빈 폴더에 받는다.
-   그 폴더에서 Linux는 `sha256sum -c SHA256SUMS`, macOS는 `shasum -a 256 -c SHA256SUMS`를 실행해
-   두 파일 모두 일치하는지 확인한다.
-4. CI가 통과한 병합 커밋의 SHA를 `MERGE_SHA`에 지정한다. `git tag -a v2.0.1 "$MERGE_SHA" -m "W-Term v2.0.1"`으로
-   주석 태그를 만들고 `git push origin v2.0.1`으로 해당 태그만 올린다. CI는 태그와 GitHub Release를 만들지 않는다.
-5. 같은 태그에 GitHub Release 초안을 만들고 검사한 `wterm-2.0.1-linux.tar.gz`,
-   `wterm-2.0.1-macos.zip`, `SHA256SUMS`를 개별 첨부한다. 설치 방법, 검증 범위와 이전 버전 비교 링크를 적고
-   파일명, 체크섬, 태그의 커밋을 마지막으로 대조한 뒤 게시한다.
+2. 병합 커밋의 CI가 통과했는지 확인한다. 같은 실행의 커밋 SHA를 `MERGE_SHA`에, 실행 ID를 `RUN_ID`에 지정한다.
+   저장소 루트에서 `gh run download "$RUN_ID" -n wterm-installers -D release-files`로 빈 폴더에 받는다.
+3. `release-files`에서 Linux는 `sha256sum -c SHA256SUMS`, macOS는 `shasum -a 256 -c SHA256SUMS`를 실행한다.
+   두 압축 파일이 모두 일치하는지 확인하고 저장소 루트로 돌아온다.
 
 **러너가 배정되지 않은 작업**은 미실행으로 기록한다. 같은 커밋과 해당 실행의 배포 파일로
 해당 운영체제에서 검사한 [로컬 결과](verification.md#설치-파일-검증)는 CI 결과와 구분한다.
 러너가 복구되면 릴리즈 대상 커밋에서 미실행 작업을 다시 확인한다.
 
-2.0.1 릴리즈 노트에는 2.0.0의 [설정과 연결 DB 이전 및 서비스 재등록](operations.md#기존-설치-업데이트),
-2.0.1부터 쓸 수 있는 [업데이트와 백업 복구 명령](operations.md#업데이터)을 명시한다.
+### 본문 추출과 게시
+
+배포 파일을 만든 병합 커밋에서 버전과 본문을 함께 읽는다. `notes.md`에 해당 버전의 본문만 있는지 확인한다.
+내용이 비었거나 수정이 필요하면 게시를 멈추고 `CHANGELOG.md`를 고친 뒤 새 병합 커밋으로 다시 확인한다.
+
+```bash
+version=$(git show "${MERGE_SHA}:VERSION")
+tag="v$version"
+git show "${MERGE_SHA}:CHANGELOG.md" |
+  awk -v heading="[$version]" '
+    /^## / { selected = ($2 == heading); next }
+    /^\[미출시\]:/ { exit }
+    selected { print }
+  ' > release-files/notes.md
+cat release-files/notes.md
+```
+
+CI는 태그와 GitHub Release를 만들지 않는다. 확인한 커밋에 주석 태그를 붙이고 해당 태그만 올린 뒤
+같은 터미널에서 배포 파일 세 개를 첨부한 초안을 만든다.
+
+```bash
+grep -q '[^[:space:]]' release-files/notes.md &&
+  git tag -a "$tag" "$MERGE_SHA" -m "W-Term $tag" &&
+  git push origin "refs/tags/$tag" &&
+  gh release create "$tag" --verify-tag --draft --title "W-Term $tag" \
+    --notes-file release-files/notes.md \
+    "release-files/wterm-$version-linux.tar.gz" \
+    "release-files/wterm-$version-macos.zip" release-files/SHA256SUMS
+```
+
+초안에서 태그의 커밋, 첨부 파일명과 체크섬, 본문의 문서·비교 링크를 대조한 뒤 정식 릴리즈로 게시한다.
 
 ## 배포 전 확인
 
