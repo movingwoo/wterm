@@ -1,41 +1,100 @@
+// 브라우저가 명령을 거부하면 단축키나 기본 메뉴로 다시 복사할 수 있다.
+export function requestBrowserCopy() {
+  try {
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  }
+}
+
+const MULTI_CLICK_MS = 500;
+
 /* 전체 화면 프로그램의 선택 표시만으로는 브라우저의 copy 이벤트에 텍스트가 없다.
  * 클릭은 프로그램에 전달하고 드래그는 xterm의 기본 선택기로 처리한다. */
 export function installTerminalSelection(term, mac) {
   const root = term.element;
   const events = new AbortController();
   const capture = { capture: true, signal: events.signal };
-  let pending;
+  let pendingDrag;
+  let pendingClick;
+
+  function tracksMouse() {
+    return term.buffer.active.type === "alternate" &&
+      ["any", "drag"].includes(term.modes.mouseTrackingMode);
+  }
+
+  function cancelClick() {
+    if (!pendingClick) return;
+    clearTimeout(pendingClick.timer);
+    pendingClick = null;
+  }
+
+  function cancelGesture() {
+    pendingDrag?.abort();
+    cancelClick();
+  }
+
+  function sendClick() {
+    if (!pendingClick) return;
+    const { down, up } = pendingClick;
+    cancelClick();
+    if (!tracksMouse() || document.activeElement !== term.textarea) return;
+    // 실제 mouseup이 이미 끝났으므로 누름과 뗌을 원래 좌표로 함께 전달한다.
+    root.dispatchEvent(new MouseEvent("mousedown", down));
+    root.dispatchEvent(new MouseEvent("mouseup", up));
+  }
+
+  // 다음 입력과 순서가 바뀌거나 다른 탭으로 옮긴 뒤 클릭이 실행되지 않게 한다.
+  root.addEventListener("keydown", sendClick, capture);
+  root.addEventListener("wheel", sendClick, capture);
+  root.addEventListener("blur", cancelGesture, capture);
+  window.addEventListener("blur", cancelGesture, { signal: events.signal });
+
+  // term.open()에서 등록한 xterm의 copy 리스너가 먼저 선택 내용을 채우고
+  // preventDefault()를 부른다. 그 전에 선택을 지우면 늦게 온 복사가 비어 버린다.
+  if (!mac) root.addEventListener("copy", event => {
+    if (event.clipboardData && event.defaultPrevented && term.hasSelection()) term.clearSelection();
+  }, { signal: events.signal });
 
   root.addEventListener("mousedown", down => {
-    if (!down.isTrusted || down.button !== 0 || down.shiftKey || down.altKey ||
-        down.metaKey || down.ctrlKey || !down.target.closest(".xterm-screen")) return;
-    if (term.buffer.active.type !== "alternate" ||
-        !["any", "drag"].includes(term.modes.mouseTrackingMode)) return;
+    if (!down.isTrusted) return;
+    const plain = !down.shiftKey && !down.altKey && !down.metaKey && !down.ctrlKey;
+    const multiClick = plain && down.button === 0 && (down.detail === 2 || down.detail === 3);
+    if (multiClick) cancelClick();
+    else sendClick();
+    if (!plain || !down.target.closest(".xterm-screen") || !tracksMouse()) return;
+    const contextMenu = down.button === 2 && term.hasSelection();
+    if (down.button !== 0 && !contextMenu) return;
 
     down.preventDefault();
     down.stopImmediatePropagation();
     term.focus();
-    pending?.abort();
-    pending = new AbortController();
-    const options = { capture: true, signal: pending.signal };
+    pendingDrag?.abort();
+    pendingDrag = new AbortController();
+    const options = { capture: true, signal: pendingDrag.signal };
     // 누른 곳부터 선택하도록 첫 이동에서 원래 좌표의 mousedown을 넘긴다.
-    // 이동이 없으면 실제 mouseup 직전에 일반 클릭의 시작을 넘긴다.
-    function start(select) {
-      pending.abort();
+    function startSelection() {
+      pendingDrag.abort();
       root.dispatchEvent(new MouseEvent("mousedown", {
         bubbles: true, cancelable: true, view: window, detail: down.detail,
-        clientX: down.clientX, clientY: down.clientY, buttons: 1,
-        altKey: select && mac, shiftKey: select && !mac,
+        clientX: down.clientX, clientY: down.clientY, button: down.button, buttons: down.buttons,
+        altKey: mac, shiftKey: !mac,
       }));
     }
+    // 더블클릭과 세 번 클릭은 xterm에서 단어와 줄을 선택한다. 선택 후 우클릭도
+    // 프로그램에 보내면 복사 메뉴가 뜨기 전에 xterm이 선택을 지워 버린다.
+    if (contextMenu || multiClick) return startSelection();
     document.addEventListener("mousemove", move => {
-      if (!(move.buttons & 1)) return pending.abort();
-      if (Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) >= 3) start(true);
+      if (!(move.buttons & 1)) return pendingDrag.abort();
+      if (Math.hypot(move.clientX - down.clientX, move.clientY - down.clientY) >= 3) startSelection();
     }, options);
     document.addEventListener("mouseup", up => {
-      if (up.button === 0) start(false);
+      if (up.button !== 0) return;
+      pendingDrag.abort();
+      // 이동이 없을 때 실제 mouseup 직전에 일반 클릭의 시작을 넘기면
+      // 두 번째 클릭 전에 화면이 바뀔 수 있어 두 이벤트 모두 잠시 보류한다.
+      pendingClick = { down, up, timer: setTimeout(sendClick, MULTI_CLICK_MS) };
     }, options);
-    window.addEventListener("blur", () => pending.abort(), options);
   }, capture);
 
   // 1003 모드의 단순 포인터 이동도 xterm에서는 입력으로 취급되어 선택이 풀린다.
@@ -45,7 +104,7 @@ export function installTerminalSelection(term, mac) {
     }
   }, capture);
   return () => {
-    pending?.abort();
+    cancelGesture();
     events.abort();
   };
 }
@@ -84,9 +143,8 @@ export function createCopyDialog(dialog) {
     }
     field.focus();
     // 사용자 클릭에서만 브라우저의 복사 명령을 실행한다. 클립보드를 읽지 않는다.
-    try {
-      if (document.execCommand("copy")) return close();
-    } catch { /* 브라우저 기본 메뉴로 복사할 수 있다. */ }
+    if (requestBrowserCopy()) return close();
+    // 브라우저 기본 메뉴로 복사할 수 있다.
     hint.textContent = "선택한 글자의 기본 메뉴에서 복사를 누르세요.";
   };
   return {
