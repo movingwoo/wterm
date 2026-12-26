@@ -7,6 +7,8 @@ import { installWebkitIme } from "./modules/webkit-ime.js";
 import { createCopyDialog, installTerminalSelection } from "./modules/terminal-copy.js";
 import { createUpdates } from "./modules/updates.js";
 import { agentFor, methodLabel } from "./modules/connection-editor.js";
+import { MAX_PANES, splitPane, collapsePane, updatePaneLimits, syncSplitters } from "./modules/pane-layout.js";
+import { createPaneDock } from "./modules/pane-dock.js";
 
 /* W-Term 프론트엔드: 탭별 xterm.js 터미널 + pane/입력/알림 조정 */
 (() => {
@@ -53,14 +55,20 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // 포커스를 받아 키 바·상태줄·주소 해시의 대상이 된다. 창이 하나뿐이면 지금까지와
   // 똑같이 동작한다.
   //
-  // 상한이 둘인 것은 취향이 아니라 열 수 때문이다. 14px 고정폭에서 한 열이 약
+  // 창이 많아질수록 열 수가 중요하다. 14px 고정폭에서 한 열이 약
   // 8.4px이라, 14인치 화면(1512px)에서 사이드바를 편 채로 2분할하면 창당 75열이고
   // 3분할이면 50열이다. 터미널 프로그램의 UI는 박스 드로잉이라 그쯤에서 접히기 시작한다 —
   // 에디터와 달리 터미널은 좁아지면 읽기 불편한 정도가 아니라 깨진다.
-  const MAX_PANES = 2;
+  // 작업 중 한 창을 잠시 최대화해도 나머지 창의 크기와 분할 비율은 그대로 남긴다.
   const panes = [];
   let nextPaneId = 1;
   let focusedPane = null;
+  let maximizedPane = null;
+  const wideEnough = window.matchMedia("(min-width: 900px)");
+  const desktop = () => wideEnough.matches && !mobileLayout.matches;
+  const dock = createPaneDock({
+    root: panesEl, panes, enabled: () => desktop() && !maximizedPane, place: placeTab,
+  });
   let lastProjects = [];
   let catalog = { servers: [], connections: [] };
   const saved = name => catalog.connections.find(row => row.id === name);
@@ -93,6 +101,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   }
 
   function showLogin(message) {
+    dock.cancel();
     updates.stop();
     projectSidebar.closeEditor();
     copyDialog.close();
@@ -179,18 +188,28 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // fit 애드온이 그 값을 최소치(2열)로 잘라 PTY를 2열로 줄여버린다. 아래 가드는
   // 그래도 0이 나오는 순간(탭 생성 직후 등)을 위한 것이다.
 
-  function fitTab(tab) {
+  function fitTab(tab, force = false) {
     if (!tab.term) return;
     if (!tab.hostEl.clientWidth || !tab.hostEl.clientHeight) return;
+    const { cols, rows } = tab.term;
     tab.fitAddon.fit();
-    sendJson(tab, { type: "resize", cols: tab.term.cols, rows: tab.term.rows });
+    if (tab.needsRefresh) {
+      // 옮긴 직후 한 번은 다시 그린다. 폭이 달라진 상자로 옮겨왔는데 fit이
+      // 같은 열 수를 내놓으면 xterm은 리사이즈가 없었다고 보고 다시 그리지 않는다.
+      tab.term.refresh(0, tab.term.rows - 1);
+      tab.needsRefresh = false;
+    }
+    if (force || cols !== tab.term.cols || rows !== tab.term.rows) {
+      sendJson(tab, { type: "resize", cols: tab.term.cols, rows: tab.term.rows });
+    }
   }
 
   let fitFrame = null;
   function scheduleFit() {
-    if (fitFrame !== null) cancelAnimationFrame(fitFrame);
+    if (fitFrame !== null) return;
     fitFrame = requestAnimationFrame(() => {
       fitFrame = null;
+      syncSplitters(panesEl);
       for (const tab of allTabs()) fitTab(tab);
     });
   }
@@ -452,9 +471,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // ── 창(pane) ───────────────────────────────────────────────────────
   //
   // 큰 화면에서 세션 하나를 보려고 다른 하나를 덮는 것이 탭의 한계다. 창은 그
-  // 한계만 푼다: 탭 줄과 터미널 더미를 한 벌 더 두고 좌우로 나눈다. 세로 분할이나
-  // 중첩은 없다 — 터미널에서 행을 반으로 자르는 것은 열을 자르는 것보다 손해가 크고,
-  // 레이아웃 트리는 브라우저 테스트가 없는 이 저장소에서 조용히 깨지기 딱 좋다.
+  // 한계를 푼다. 탭 줄과 터미널 더미를 한 벌 더 두고 선택한 창만 나눈다. 행을
+  // 반으로 자르는 것은 열을 자르는 것보다 손해가 클 수 있어 경계를 따로 조절한다.
+  // 창의 소속과 분할 비율은 pane-layout.js가 관리하는 중첩 그리드에만 기록한다.
 
   function allTabs() {
     return panes.flatMap((pane) => pane.tabs);
@@ -470,7 +489,8 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
 
   /** 이 탭이 지금 화면에 보이는가 (자기 창의 활성 탭인가). */
   function isVisible(tab) {
-    return tab.pane !== null && tab.pane.activeTab === tab;
+    return tab.pane !== null && tab.pane.activeTab === tab &&
+      (!maximizedPane || maximizedPane === tab.pane);
   }
 
   function createPane() {
@@ -511,12 +531,19 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     const splitEl = document.createElement("button");
     splitEl.type = "button";
     splitEl.className = "pane-btn pane-split-btn";
+    splitEl.setAttribute("aria-expanded", "false");
     splitEl.addEventListener("click", () => {
-      if (panes.length < MAX_PANES) addPane();
-      else removePane(pane);
+      if (maximizedPane) toggleMaximize(pane);
+      else dock.open(pane);
     });
 
-    actionsEl.append(copyBtnEl, searchBtnEl, splitEl);
+    const mergeEl = document.createElement("button");
+    mergeEl.type = "button";
+    mergeEl.className = "pane-btn pane-merge-btn";
+    mergeEl.textContent = "합치기";
+    mergeEl.title = "모든 탭을 한 창으로 모읍니다";
+    mergeEl.addEventListener("click", mergePanes);
+    actionsEl.append(copyBtnEl, searchBtnEl, splitEl, mergeEl);
 
     const stackEl = document.createElement("div");
     stackEl.className = "term-stack";
@@ -566,7 +593,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     el.append(headEl, stackEl);
 
     const pane = {
-      el, tabBarEl, actionsEl, splitEl, stackEl, copyBtnEl, searchBtnEl, searchEl,
+      el, tabBarEl, actionsEl, splitEl, mergeEl, stackEl, copyBtnEl, searchBtnEl, searchEl,
       searchInputEl, searchResultEl, tabs: [], activeTab: null,
     };
     searchBtnEl.addEventListener("click", () => openSearch(pane));
@@ -596,44 +623,27 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     // 안일 때만 옮긴다. 터치는 제외한다 — 스크롤하려고 짚은 손가락에 소프트
     // 키보드가 올라온다.
     el.addEventListener("pointerdown", (e) => {
+      if (dock.showing || e.target === mergeEl || e.target.closest(".tab")) return;
       focusPane(pane);
       if (e.pointerType === "touch") return;
-      if (stackEl.contains(e.target)) pane.activeTab?.term?.focus();
+      if (stackEl.contains(e.target) && !searchEl.contains(e.target)) pane.activeTab?.term?.focus();
     }, true);
+    // 키보드로 다른 창의 검색창이나 파일 탭에 들어갈 때도 단축키 대상을 맞춘다.
+    stackEl.addEventListener("focusin", () => focusPane(pane));
 
     panes.push(pane);
-    panesEl.appendChild(el);
     if (stackResizeObserver) stackResizeObserver.observe(stackEl);
     return pane;
   }
 
-  function addPane() {
-    if (panes.length >= MAX_PANES) return null;
-    const pane = createPane();
-    layoutPanes();
-    focusPane(pane);
-    scheduleFit();
-    return pane;
+  function releasePane(pane) {
+    stackResizeObserver?.unobserve(pane.stackEl);
+    panes.splice(panes.indexOf(pane), 1);
+    if (maximizedPane === pane || panes.length === 1) maximizedPane = null;
   }
 
-  /** 창을 없애고 그 안의 탭을 남는 창으로 옮긴다. 마지막 창은 없애지 않는다. */
-  function removePane(pane) {
-    if (panes.length < 2) return;
-    const index = panes.indexOf(pane);
-    const survivor = panes[index === 0 ? 1 : 0];
-    for (const tab of pane.tabs.slice()) moveTabToPane(tab, survivor, { refit: false });
-    panes.splice(index, 1);
-    if (stackResizeObserver) stackResizeObserver.unobserve(pane.stackEl);
-    pane.el.remove();
-    layoutPanes();
-    if (survivor.activeTab) activateTab(survivor.activeTab);
-    else focusPane(survivor);
-    scheduleFit();
-  }
-
-  function moveTabToPane(tab, pane, { refit = true } = {}) {
+  function moveTabToPane(tab, pane) {
     const from = tab.pane;
-    if (from === pane) return;
     tab.searchAddon?.clearDecorations();
     from.tabs.splice(from.tabs.indexOf(tab), 1);
     pane.tabs.push(tab);
@@ -642,100 +652,89 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     // 터미널 DOM은 그 안에 통째로 들어 있다. 다만 새 창의 폭에 맞춰 다시 재야 한다.
     pane.tabBarEl.appendChild(tab.el);
     pane.stackEl.appendChild(tab.hostEl);
+    tab.needsRefresh = true;
     if (from.activeTab === tab) {
       from.activeTab = from.tabs[from.tabs.length - 1] || null;
       if (from.activeTab) refreshPaneSearch(from);
       else closeSearch(from, { focus: false });
     }
-    pane.activeTab = tab;
-    if (refit) {
-      activateTab(tab); // 포커스·해시·크기·상태줄을 한 곳에서 맞춘다
-      // 옮긴 직후 한 번은 다시 그린다. 폭이 달라진 상자로 옮겨왔는데 fit이
-      // 같은 열 수를 내놓으면 xterm은 리사이즈가 없었다고 보고 다시 그리지 않는다.
-      tab.term?.refresh(0, tab.term.rows - 1);
-    } else refreshPaneSearch(pane);
   }
 
-  const splitStorageKey = "wterm.split.ratio";
-  let splitRatio = 0.5;
-  try {
-    const saved = parseFloat(localStorage.getItem(splitStorageKey));
-    if (saved >= 0.2 && saved <= 0.8) splitRatio = saved;
-  } catch {
-    // 저장소가 막혀 있어도 이번 세션에서 끌어 쓰는 것은 그대로 동작한다.
+  function placeTab(target, direction, tab) {
+    if (!desktop() || maximizedPane || !panes.includes(target)) return;
+    const from = tab?.pane;
+    let destination = target;
+    if (direction !== "center") {
+      if (panes.length >= MAX_PANES || (from === target && from.tabs.length === 1)) return;
+      destination = createPane();
+      splitPane(target, destination, direction, scheduleFit);
+    }
+    if (tab) {
+      if (from === destination) return;
+      moveTabToPane(tab, destination);
+      if (!from.tabs.length) {
+        releasePane(from);
+        collapsePane(from, panes);
+      }
+    }
+    layoutPanes();
+    if (tab) activateTab(tab);
+    else focusPane(destination);
   }
 
-  let splitterEl = null;
+  // 창을 없애고 그 안의 탭을 남는 창으로 옮긴다. 마지막 창은 없애지 않는다.
+  function mergePanes() {
+    dock.cancel();
+    if (panes.length === 1) return;
+    const keep = activeTab() ? focusedPane : panes.find(pane => pane.activeTab) || focusedPane;
+    for (const pane of panes.slice()) {
+      if (pane === keep) continue;
+      for (const tab of pane.tabs.slice()) moveTabToPane(tab, keep);
+      releasePane(pane);
+    }
+    panesEl.replaceChildren(keep.el);
+    layoutPanes();
+    if (keep.activeTab) activateTab(keep.activeTab);
+    else focusPane(keep);
+  }
+
+  function toggleMaximize(pane) {
+    if (panes.length < 2 || !desktop()) return;
+    maximizedPane = maximizedPane ? null : pane;
+    layoutPanes();
+    // 바로 다음 키 입력보다 먼저 새 PTY 크기를 보낸다.
+    if (pane.activeTab) fitTab(pane.activeTab);
+    pane.activeTab?.term?.focus();
+  }
 
   function layoutPanes() {
-    const split = panes.length > 1;
-    document.body.classList.toggle("split", split);
-    if (split) {
-      if (!splitterEl) {
-        splitterEl = document.createElement("div");
-        splitterEl.className = "splitter";
-        splitterEl.setAttribute("role", "separator");
-        splitterEl.setAttribute("aria-orientation", "vertical");
-        splitterEl.setAttribute("aria-label", "창 너비 조절");
-        splitterEl.addEventListener("pointerdown", startSplitDrag);
-      }
-      panes[0].el.after(splitterEl);
-    } else if (splitterEl) {
-      splitterEl.remove();
-    }
-    panesEl.style.setProperty("--split-ratio", String(splitRatio));
+    dock.cancel();
+    updatePaneLimits(panesEl.firstElementChild);
+    document.body.classList.toggle("split", panes.length > 1);
+    panesEl.classList.toggle("zoomed", !!maximizedPane);
     for (const pane of panes) {
-      const canSplit = panes.length < MAX_PANES;
+      const zoom = pane === maximizedPane;
+      pane.el.classList.toggle("maximized", zoom);
+      pane.el.inert = !!maximizedPane && !zoom;
       // 기호가 아니라 글자다. ◧/✕는 뜻을 짐작해야 하고, 이 자리에는 글자가 들어갈
       // 폭이 있다 — 좁아지면 창 버튼은 어차피 사라진다.
-      pane.splitEl.textContent = canSplit ? "분할" : "합치기";
-      pane.splitEl.title = canSplit
-        ? "창을 좌우로 나눕니다"
-        : "이 창을 닫습니다 (탭은 옆 창으로 옮겨집니다)";
-      pane.splitEl.setAttribute("aria-label", pane.splitEl.title);
+      pane.splitEl.textContent = zoom ? "복원" : "분할";
+      pane.splitEl.title = zoom ? "원래 창 배치로 돌아갑니다" : "빈 창을 만들 방향을 선택합니다";
       // 나눌 수 없는 폭에서는 버튼 자체를 감춘다. 눌러도 되지 않는 버튼을
       // 남겨두면 그게 고장으로 보인다.
-      pane.splitEl.hidden = !wideEnough.matches || mobileLayout.matches;
+      pane.splitEl.hidden = !desktop() || (!zoom && panes.length >= MAX_PANES);
+      pane.mergeEl.hidden = panes.length < 2;
     }
     paintPanes();
-  }
-
-  function startSplitDrag(e) {
-    e.preventDefault();
-    splitterEl.setPointerCapture(e.pointerId);
-    const move = (ev) => {
-      const box = panesEl.getBoundingClientRect();
-      if (!box.width) return;
-      // 20~80%로 자른다. 그 밖으로 나가면 한쪽이 TUI가 깨지는 폭이 되고,
-      // 0에 가까워지면 fit이 최소 2열로 잘려 PTY가 그 값으로 줄어든다.
-      splitRatio = Math.min(0.8, Math.max(0.2, (ev.clientX - box.left) / box.width));
-      panesEl.style.setProperty("--split-ratio", String(splitRatio));
-      scheduleFit(); // rAF로 묶여 있어 드래그 한 프레임에 한 번만 돈다
-    };
-    const up = () => {
-      splitterEl.releasePointerCapture(e.pointerId);
-      splitterEl.removeEventListener("pointermove", move);
-      splitterEl.removeEventListener("pointerup", up);
-      splitterEl.removeEventListener("pointercancel", up);
-      try {
-        localStorage.setItem(splitStorageKey, String(splitRatio));
-      } catch {
-        /* 저장소가 막혀 있어도 이번 세션 동안은 유지된다 */
-      }
-    };
-    splitterEl.addEventListener("pointermove", move);
-    splitterEl.addEventListener("pointerup", up);
-    splitterEl.addEventListener("pointercancel", up);
+    scheduleFit();
   }
 
   // 폰에서는 분할하지 않는다. 좁은 화면을 반으로 자르면 두 창 다 못 쓴다.
   // 창을 줄여 분할 폭 아래로 내려가면 조용히 합친다 — 사용자가 고칠 수 있는
   // 상태가 아니므로 오류로 남겨두면 안 된다.
-  const wideEnough = window.matchMedia("(min-width: 900px)");
-
   function applyWidthLimit() {
-    while ((!wideEnough.matches || mobileLayout.matches) && panes.length > 1) removePane(panes[panes.length - 1]);
-    layoutPanes();
+    if (!desktop() && panes.length > 1) mergePanes();
+    else layoutPanes();
   }
 
   wideEnough.addEventListener("change", applyWidthLimit);
@@ -769,7 +768,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   }
 
   function paintPanes() {
-    panes.forEach((pane, paneIndex) => {
+    panes.forEach(pane => {
       pane.el.classList.toggle("focused", pane === focusedPane && panes.length > 1);
       pane.el.classList.toggle("empty", pane.tabs.length === 0);
       pane.searchBtnEl.disabled = !pane.activeTab?.term;
@@ -781,15 +780,14 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
         t.el.setAttribute("aria-selected", String(on));
         t.el.tabIndex = on ? 0 : -1;
         t.hostEl.classList.toggle("active", on);
-        t.moveEl.hidden = panes.length < 2;
-        // 화살표는 갈 방향을 가리켜야 한다. 오른쪽 창의 탭에 →가 붙어 있으면
-        // 화면 밖으로 보낸다는 뜻으로 읽힌다.
-        t.moveEl.textContent = paneIndex === 0 ? "→" : "←";
-        t.moveEl.title =
-          paneIndex === 0 ? "이 탭을 오른쪽 창으로" : "이 탭을 왼쪽 창으로";
-        t.moveEl.setAttribute(
-          "aria-label", label(t) + " 탭을 " + t.moveEl.title.slice(3)
-        );
+        t.moveEl.hidden = !desktop() || !!maximizedPane || (panes.length === 1 && pane.tabs.length === 1);
+        t.moveEl.setAttribute("aria-label", label(t) + " 탭 이동");
+        // 창을 복원하거나 앞 탭을 옮기면 다른 창도 새로 보일 수 있다.
+        if (isVisible(t) && !document.hidden) {
+          t.unread = false;
+          t.el.classList.remove("unread");
+          clearBell(t);
+        }
       }
     });
     document.body.classList.toggle("session-open", allTabs().length > 0);
@@ -811,7 +809,11 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     // 프로젝트를 골랐는데 서랍이 화면을 계속 덮고 있으면 터미널이 열린 사실조차
     // 보이지 않는다. 모바일에서만 자동으로 닫고 데스크톱 접기 선호는 건드리지 않는다.
     collapseSidebarForMobile();
-    paintPanes();
+    // 복원 시 실제로 보여 줄 탭을 먼저 정해야 가려져 있던 탭의 알림이 보존된다.
+    if (maximizedPane && pane !== maximizedPane) {
+      maximizedPane = null;
+      layoutPanes();
+    } else paintPanes();
     syncHash();
     tab.el.scrollIntoView({ block: "nearest", inline: "nearest" });
     setStatus(tab.statusCls, tab.statusText);
@@ -900,13 +902,14 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     const agentEl = document.createElement("span");
     agentEl.className = `tab-agent ${agent}`;
 
-    // 탭을 옆 창으로 보내는 버튼. 드래그 앤 드롭은 두지 않는다 — 터치에서
-    // 드래그와 스크롤을 가려내는 비용이 얻는 것보다 크다.
+    // 이동 방향이 좌우 두 곳으로 정해져 있지 않으므로 버튼과 드래그가 같은
+    // 가이드를 연다. 터치에서는 드래그와 스크롤이 겹치므로 탭 줄을 스크롤한다.
     const moveEl = document.createElement("button");
     moveEl.className = "tab-move";
     moveEl.type = "button";
-    moveEl.textContent = "→";
-    moveEl.title = "이 탭을 옆 창으로 옮깁니다";
+    moveEl.textContent = "이동";
+    moveEl.title = "탭을 끌거나 눌러서 놓을 위치를 선택합니다";
+    moveEl.setAttribute("aria-expanded", "false");
     moveEl.hidden = true;
 
     const closeEl = document.createElement("button");
@@ -946,9 +949,9 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
         closeTab(tab);
       }
     });
-    moveEl.addEventListener("click", () => {
-      const other = panes.find((p) => p !== tab.pane);
-      if (other) moveTabToPane(tab, other);
+    dock.bindTab(tab);
+    el.addEventListener("dblclick", e => {
+      if (!e.target.closest("button")) toggleMaximize(tab.pane);
     });
     closeEl.addEventListener("click", () => closeTab(tab));
     term?.onData((data) => sendJson(tab, { type: "input", data: applyCtrl(data) }));
@@ -989,6 +992,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   function closeTab(tab, { refresh = true } = {}) {
     const pane = tab.pane;
     if (pane === null) return;
+    dock.cancel();
     const index = pane.tabs.indexOf(tab);
     tab.intentionalClose = true;
     clearTimeout(tab.reconnectTimer);
@@ -1004,12 +1008,23 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     tab.pane = null;
     updateDocTitle(); // 닫힌 탭이 부르고 있었다면 제목의 대기 수도 줄어든다
 
-    if (pane.activeTab === tab) {
+    if (!pane.tabs.length && panes.length > 1) {
+      releasePane(pane);
+      const sibling = collapsePane(pane, panes);
+      layoutPanes();
+      if (focusedPane === pane) {
+        if (sibling.activeTab) activateTab(sibling.activeTab);
+        else focusPane(sibling);
+      } else {
+        activeTab()?.term?.focus();
+      }
+    } else if (pane.activeTab === tab) {
       pane.activeTab = pane.tabs[index] || pane.tabs[index - 1] || null;
       if (pane.activeTab && pane === focusedPane) {
         activateTab(pane.activeTab);
       } else {
         paintPanes();
+        if (pane.activeTab) refreshPaneSearch(pane);
         syncHash();
         if (pane === focusedPane && !pane.activeTab) {
           closeSearch(pane, { focus: false });
@@ -1071,7 +1086,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // keydown에서 즉시 PTY 입력을 보내므로 캡처 단계에서 막아야 한다. 맥의 Ctrl+F는
   // 터미널의 forward-char로 남기고 브라우저 관례대로 ⌘F만 검색에 쓴다.
   document.addEventListener("keydown", (e) => {
-    if (document.querySelector("dialog[open]")) return;
+    if (dock.showing || document.querySelector("dialog[open]")) return;
     if (!focusedPane) return;
     if (e.key === "Escape" && !focusedPane.searchEl.hidden) {
       e.preventDefault();
@@ -1094,7 +1109,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
   // 캡처 단계에서 가로채야 터미널로 흘러 들어가지 않는다. Ctrl+Alt 조합은 터미널
   // 프로그램과 셸이 쓰는 키(Esc, Ctrl-C, 방향키, Alt+방향키)와 겹치지 않는 자리다.
   document.addEventListener("keydown", (e) => {
-    if (document.querySelector("dialog[open]")) return;
+    if (dock.showing || document.querySelector("dialog[open]")) return;
     if (!e.ctrlKey || !e.altKey || e.shiftKey || e.metaKey) return;
     let delta = 0;
     if (e.key === "ArrowRight") delta = 1;
@@ -1134,7 +1149,7 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
       if (tab.ws !== sock) return;
       tab.reconnectAttempts = 0;
       setTabStatus(tab, "connected", label(tab) + " 연결됨");
-      fitTab(tab);
+      fitTab(tab, true);
       renderProjects();
     };
 
@@ -1268,10 +1283,11 @@ import { agentFor, methodLabel } from "./modules/connection-editor.js";
     projectSidebar.render();
   }
 
-  // 창 하나로 시작한다. 두 번째는 분할 버튼을 눌러야 생긴다.
-  focusPane(createPane());
+  // 창 하나로 시작한다. 이후 분할은 탭을 옮기거나 빈 창을 만들 때만 생긴다.
+  const initialPane = createPane();
+  panesEl.append(initialPane.el);
+  focusPane(initialPane);
   layoutPanes();
-  applyWidthLimit();
 
   projectStatus.start();
 })();
