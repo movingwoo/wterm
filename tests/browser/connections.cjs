@@ -111,6 +111,12 @@ async function checkShellTabs(pc, mobile, id) {
   assert.equal(new Set([primary, secondary, third]).size, 3);
   await mobile.locator(".xterm-rows").filter({hasText: /[$%#] /}).waitFor();
   assert.equal(await mobile.locator("#sidebar").getAttribute("inert"), "");
+  // 마지막 행은 키 바 위에, 마지막 열은 xterm 스크롤바 왼쪽에 있어야 한다.
+  const screenBox = await mobile.locator(".term-host.active .xterm-screen").boundingBox();
+  const scrollBar = await mobile.locator(".term-host.active .scrollbar.vertical").boundingBox();
+  const keyBar = await mobile.locator("#key-bar").boundingBox();
+  assert.ok(screenBox.y + screenBox.height <= keyBar.y);
+  assert.ok(screenBox.x + screenBox.width <= scrollBar.x);
   await mobile.locator("#sidebar-toggle").click();
   await choice(mobile, 3).waitFor();
   assert.equal(await choice(mobile, 3).getAttribute("aria-current"), "true");
