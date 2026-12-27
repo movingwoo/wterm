@@ -30,18 +30,18 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 | --- | --- |
 | `POST /api/login`, `POST /api/logout` | 비밀번호로 로그인하거나 현재 브라우저의 토큰을 폐기합니다. |
 | `GET /api/servers` | 서버 목록을 반환합니다. |
-| `GET /api/connections` | `servers`와 `connections` 배열을 반환합니다. 각 연결의 `live`는 실행 여부이며 실행 중인 셸이 있으면 `sessions`에 번호를 담습니다. |
+| `GET /api/connections` | `servers`와 `connections` 배열을 반환합니다. 각 연결의 `live`는 실행 여부이며 실행 중인 셸이 있으면 `shells`에 `{id, number}`를 표시 번호순으로 담습니다. |
 | `GET /api/projects` | 기존 프로젝트와 셸 실행 상태를 반환합니다. |
 | `GET /api/updates` | 현재 버전, 배포판 여부, 최근 확인 결과와 실행 중인 셸·파일 연결 수를 반환합니다. 외부 요청은 없습니다. |
 | `POST /api/updates/check` | 정식 배포판을 확인합니다. 자동 확인에는 `?auto=1`을 붙입니다. 설치는 로컬 명령으로만 실행합니다. |
 | `POST /api/servers`, `POST /api/connections` | 새 항목을 등록합니다. |
 | `/api/servers/{id}`, `/api/connections/{id}` | `PUT`으로 전체 항목을 수정하고 `DELETE`로 삭제합니다. |
 | `PUT /api/connections/{id}/order` | `{"before":"다른 연결 ID"}`로 해당 연결 바로 앞에 옮깁니다. `{"before":null}`은 맨 끝입니다. |
-| `POST /api/session/end?project={id}` | 기본 셸을 종료합니다. `&session=2`를 붙이면 2번 셸만 종료합니다. |
+| `POST /api/session/end?project={id}&session={shell.id}` | 해당 ID의 셸만 종료합니다. 이미 종료됐으면 `ended: false`를 반환합니다. `session`을 생략하면 기본 셸을 종료합니다. |
 | `WS /api/projects/ws` | 기존 프로젝트, 서버, 연결의 초기 목록과 이후 변경된 전체 목록을 보냅니다. |
 | `WS /ws/{id}` | 기본 셸(1번)에 다시 연결합니다. 기본 셸이 없으면 시작합니다. |
-| `WS /ws/{id}?session=new` | 저장한 로컬 셸 또는 SSH 연결에 새 셸을 추가합니다. 첫 `status`의 `session`이 서버에서 배정한 번호입니다. |
-| `WS /ws/{id}?session=2` | 실행 중인 2번 셸에만 연결합니다. 이미 끝났으면 4404로 닫습니다. |
+| `WS /ws/{id}?session=new` | 저장한 로컬 셸 또는 SSH 연결에 새 셸을 추가합니다. 첫 `status`의 `shell`에 ID와 표시 번호를 받습니다. |
+| `WS /ws/{id}?session={shell.id}` | 해당 연결에서 실행 중인 셸에만 다시 연결합니다. 이미 끝났으면 4404로 닫습니다. |
 | `WS /api/sftp/ws?project={id}` | 파일 탭 하나의 SFTP 연결과 전송을 담당합니다. |
 
 `POST /api/connections`에서 새 서버와 연결을 함께 등록하는 요청 본문 예시입니다.
@@ -60,11 +60,16 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
   `start`는 허용하지 않습니다. 이름을 바꾸어도 ID는 유지됩니다.
 - 셸 연결과 종료에는 저장한 연결 ID 또는 기존 프로젝트 이름을 씁니다. 기본값은 `agent=shell`이며
   기존 `shell=1` 주소도 동작합니다. 터미널은 `mode=attach`만 지원합니다.
-- 추가 셸에는 연결별로 2부터 번호를 배정합니다. 기동 전에 SQLite의 `shell_counters`에
-  마지막 발급 번호를 저장합니다. 서버를 재시작해도 이미 발급한 번호를 재사용하지 않으며
-  번호 저장에 실패하면 셸을 열지 않습니다. 재접속과 주소 복원에는
-  해당 번호를 씁니다. 번호를 명시하면 1번도 실행 중일 때만 연결합니다. SFTP 탭은 브라우저에서
+- 저장한 연결의 기본 셸과 추가 셸 모두 기동할 때 UUIDv4를 발급합니다. 첫 `status`와
+  연결 목록의 `id`는 하이픈 없는 소문자 16진수 32자리입니다. 탭 선택, 재접속, 종료,
+  주소 복원(`#<연결 ID>/shell/<셸 ID>`)에 씁니다. 서버는 잠금을 얻은 뒤에도 ID를 확인합니다.
+- `number`는 화면에 표시할 번호입니다. 기본 셸은 1, 추가 셸은 연결별로 2부터 가장 작은
+  빈 번호를 받습니다. 유예 중인 셸도 번호를 유지합니다. SFTP 탭은 브라우저에서
   번호를 구분하며 각 탭이 자체 소켓을 사용합니다.
+- 구버전의 `status.session`과 목록의 `sessions`에는 기존 발급 번호를 유지합니다.
+  숫자 선택자는 이 발급 번호로만 해석하며 1번도 명시하면 실행 중일 때만 연결합니다.
+  추가 셸 기동 전에 SQLite의 `shell_counters`에 마지막 발급 번호를 저장합니다.
+  저장에 실패하면 셸을 열지 않고, 서버 재시작이나 백업 복구 후에도 발급 번호를 재사용하지 않습니다.
 - 터미널 입력과 크기 변경은 JSON 텍스트, PTY 출력은 바이너리, 상태와 종료 알림은 JSON 텍스트입니다.
   종료 코드 `4000`은 다른 클라이언트 접속, `4400`은 잘못된 방식이나 모드, `4401`은 인증 필요,
   `4404`는 알 수 없는 대상, `4408`은 유휴 종료, `4409`는 명시적 종료를 뜻합니다.

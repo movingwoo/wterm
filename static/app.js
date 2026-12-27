@@ -45,6 +45,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
   );
 
   // 탭 하나 = 세션 하나(기본 키는 `<project>#<agent>`, 추가 탭은 번호로 구분) = WebSocket 하나.
+  // 저장한 셸의 탭은 서버가 발급한 session.id로 찾는다. session.number는 기기 간에
+  // 공유하는 표시 번호다. 첫 status 전에는 기본 셸에 1, 추가 셸에 "new"를 쓴다.
   //
   // 서버는 세션 키가 다르면 서로 완전히 독립이므로 탭 여러 개가 동시에 붙어 있어도
   // "라이브 세션당 WS 하나"라는 불변조건은 그대로다. 반대로 같은 키를 두 번 열면
@@ -73,6 +75,10 @@ import { createPaneDock } from "./modules/pane-dock.js";
   let catalog = { servers: [], connections: [] };
   const saved = name => catalog.connections.find(row => row.id === name);
 
+  function awaitingShellId(tab) {
+    return tab.session.id === "new" || (tab.session.id === 1 && tab.term && saved(tab.name));
+  }
+
   function label(tab) {
     return tab.nameEl.textContent + " (" + tab.agentEl.textContent + ")";
   }
@@ -82,7 +88,14 @@ import { createPaneDock } from "./modules/pane-dock.js";
     tab.nameEl.textContent = row?.name || tab.name;
     const remoteShell = tab.agent === "shell" && lastProjects.find(p => p.name === tab.name)?.ssh;
     tab.agentEl.textContent = methodLabel[row?.method || (remoteShell ? "ssh" : tab.agent)];
-    if (row) tab.agentEl.textContent += tab.session === "new" ? " …" : " #" + tab.session;
+    if (row) {
+      tab.agentEl.textContent += tab.session.id === "new" ? " …" : " #" + tab.session.number;
+      // 종료 후에도 출력은 남긴다. 같은 번호를 받은 새 탭과 구분한다.
+      if (tab.term && tab.statusCls === "disconnected" && !awaitingShellId(tab) &&
+          !row.shells?.some(shell => shell.id === tab.session.id)) {
+        tab.agentEl.textContent += " 종료";
+      }
+    }
     tab.closeEl.setAttribute("aria-label", label(tab) + " 탭 닫기");
     if (tab.statusCls === "connected") {
       setTabStatus(tab, "connected", label(tab) + " 연결됨");
@@ -349,7 +362,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     try {
       const note = new Notification(label(tab), {
         body: "세션이 입력을 기다리고 있습니다.",
-        tag: `${tab.name}#${tab.agent}:${tab.session}`, // 같은 세션의 알림은 쌓이지 않고 덮인다
+        tag: `${tab.name}#${tab.agent}:${tab.session.id}`, // 같은 세션의 알림은 쌓이지 않고 덮인다
       });
       note.onclick = () => {
         window.focus();
@@ -757,8 +770,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
   // ── 탭 ─────────────────────────────────────────────────────────────
 
-  function findTab(name, agent, session = 1) {
-    return allTabs().find((t) => t.name === name && t.agent === agent && t.session === session) || null;
+  function findTab(name, agent, sessionId = 1) {
+    return allTabs().find(t => t.name === name && t.agent === agent && t.session.id === sessionId) || null;
   }
 
   function setTabStatus(tab, cls, text) {
@@ -1059,8 +1072,9 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 처음 빈 pane에 포커스를 줄 때 복원에 필요한 주소를 지우지 않는다.
     if (!hashRestored) return;
     const tab = activeTab();
-    const hash = tab && tab.session !== "new"
-      ? `#${encodeURIComponent(tab.name)}/${tab.agent}` + (tab.session === 1 ? "" : "/" + tab.session)
+    const id = tab?.session.id;
+    const hash = tab && !awaitingShellId(tab)
+      ? `#${encodeURIComponent(tab.name)}/${tab.agent}` + (id === 1 ? "" : "/" + id)
       : "";
     if (location.hash === hash) return;
     history.replaceState(null, "", hash || location.pathname + location.search);
@@ -1070,7 +1084,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
   function restoreFromHash() {
     const raw = location.hash.slice(1);
-    const match = raw.match(/^(.+)\/shell(?:\/([1-9][0-9]{0,8}))?$/);
+    const match = raw.match(/^(.+)\/shell(?:\/([0-9a-f]{32}|1))?$/);
     if (!match) return;
     // 프로젝트 이름에는 /가 들어갈 수 있지만 탭 종류에는 없다.
     let name;
@@ -1080,12 +1094,13 @@ import { createPaneDock } from "./modules/pane-dock.js";
       return; // 손으로 고친 주소
     }
     // 살아 있는 셸에만 다시 붙는다. 다른 종류의 주소에서 셸이 뜨면 안 된다.
-    const session = Number(match[2] || 1);
     const row = saved(name);
-    const live = row
-      ? agentFor(row) === "shell" && row.sessions?.includes(session)
-      : session === 1 && lastProjects.find(p => p.name === name)?.shell_live;
-    if (live) openTab(name, "shell", session, { existingOnly: true });
+    if (row) {
+      const session = row.shells?.find(shell => shell.id === match[2]);
+      if (agentFor(row) === "shell" && session) openTab(name, "shell", session, { existingOnly: true });
+    } else if ((!match[2] || match[2] === "1") && lastProjects.find(p => p.name === name)?.shell_live) {
+      openTab(name, "shell", undefined, { existingOnly: true });
+    }
   }
 
   // 브라우저 찾기 대신 포커스된 창의 xterm 버퍼를 찾는다. xterm은 자기 textarea의
@@ -1143,7 +1158,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const params = new URLSearchParams({ agent: "shell" });
-    if (tab.session !== 1 || existingOnly) params.set("session", tab.session);
+    if (tab.session.id !== 1 || existingOnly) params.set("session", tab.session.id);
     const url = `${proto}://${location.host}/ws/${encodeURIComponent(tab.name)}?${params}`;
     const sock = new WebSocket(url);
     sock.binaryType = "arraybuffer";
@@ -1164,8 +1179,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "status") {
-          if (tab.session === "new" && Number.isInteger(msg.session)) {
-            tab.session = msg.session;
+          if (msg.shell) {
+            tab.session = msg.shell;
             labelTab(tab);
             paintPanes();
             syncHash();
@@ -1203,6 +1218,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       ) {
         tab.failed ||= [4404, 4400].includes(ev.code);
         setTabStatus(tab, "disconnected", tab.failed ? label(tab) + " 접속 실패" : "연결 종료");
+        labelTab(tab);
         renderProjects();
         if (ev.code === 4000)
           tab.term.write(`\r\n${noticeSgr("alert")}[W-Term] 다른 클라이언트가 연결하여 종료되었습니다.\x1b[0m\r\n`);
@@ -1216,13 +1232,14 @@ import { createPaneDock } from "./modules/pane-dock.js";
       }
       // 번호를 받기 전에 끊기면 새 탭 요청을 반복하지 않는다. 서버에서 이미
       // 시작한 셸은 목록에서 번호로 찾아 다시 연결할 수 있다.
-      if (tab.session === "new") {
+      if (awaitingShellId(tab)) {
         tab.failed = true;
         setTabStatus(tab, "disconnected", "새 세션을 확인하지 못했습니다. 연결 목록을 확인하세요.");
         renderProjects();
         return;
       }
       // 비정상 단절이면 같은 셸에 재접속한다. 유예 시간이 지났으면 기본 셸만 새로 연다.
+      // 저장한 연결은 기본 셸도 ID로만 재접속한다. 자동으로 다시 열리는 기본 셸은 기존 프로젝트뿐이다.
       if (tab.reconnectAttempts < 20) {
         tab.reconnectAttempts += 1;
         const delay = Math.min(1000 * tab.reconnectAttempts, 5000);
@@ -1237,10 +1254,10 @@ import { createPaneDock } from "./modules/pane-dock.js";
   }
 
   /** 해당 세션의 탭을 앞으로 가져온다. 연결된 탭에는 새 소켓을 만들지 않는다. */
-  function openTab(name, agent, session = 1, { existingOnly = false } = {}) {
+  function openTab(name, agent, session = { id: 1, number: 1 }, { existingOnly = false } = {}) {
     // 이미 열려 있으면 그 탭이 있는 창으로 간다 — 창을 옮겨 오지는 않는다.
     // 새로 여는 것은 포커스된 창이다.
-    const previous = session !== "new" && findTab(name, agent, session);
+    const previous = session.id !== "new" && findTab(name, agent, session.id);
     const tab = previous || createTab(name, agent, session, focusedPane);
     activateTab(tab);
     if (tab.term && !tab.ws && tab.statusCls !== "connecting") connect(tab, existingOnly);

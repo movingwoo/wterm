@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -255,14 +256,60 @@ def test_concurrent_new_tabs_get_distinct_sessions(start_server):
     assert sorted(value for kind, value in outcomes if kind == "owner") == ["A", "B"]
     (row,) = c.get("/api/connections").json()["connections"]
     assert row["sessions"] == [2, 3]
+    second, third = row["shells"]
+    assert [second["number"], third["number"]] == [2, 3]
+    assert second["id"] != third["id"]
     end = "/api/session/end?project=" + key
     assert c.post(end + "&session=2").json()["ended"]
     with ws_connect(server, url, token=token) as another:
-        assert response(another)["session"] == 4
+        status = response(another)
+        assert status["session"] == 4
+        replacement = status["shell"]
+        assert replacement["number"] == 2
+        assert replacement["id"] not in (second["id"], third["id"])
+        with ws_connect(server, "/ws/" + key + "?session=" + second["id"], token=token) as stale:
+            rejected(stale, 4404)
+        assert not c.post(end + "&session=" + second["id"]).json()["ended"]
         assert not c.post(end + "&session=2").json()["ended"]
-        assert c.get("/api/connections").json()["connections"][0]["sessions"] == [3, 4]
+        row = c.get("/api/connections").json()["connections"][0]
+        assert row["sessions"] == [3, 4]
+        assert row["shells"] == [replacement, third]
         end_shell(another)
     assert c.post(end + "&session=3").json()["ended"]
+
+
+def test_default_shell_id_is_scoped_to_connection_and_process(start_server):
+    server = start_server()
+    c = client(server)
+    token = c.cookies["wterm_token"]
+    key, other = [
+        c.post("/api/connections", json={"name": name, "method": "shell"}).json()["id"]
+        for name in ("작업", "다른 작업")
+    ]
+    with ws_connect(server, "/ws/" + key, token=token) as first:
+        original = response(first)["shell"]
+        assert original["number"] == 1
+        assert re.fullmatch(r"[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}", original["id"])
+        send_line(first, "printf 'FIRST-%s' OK")
+        recv_until(first, "FIRST-OK")
+    selector = "?session=" + original["id"]
+    with ws_connect(server, "/ws/" + key + selector, token=token) as resumed:
+        assert "재접속" in status_message(resumed)
+        recv_until(resumed, "FIRST-OK")
+        assert c.get("/api/connections").json()["connections"][0]["shells"] == [original]
+        with ws_connect(server, "/ws/" + other + selector, token=token) as wrong:
+            rejected(wrong, 4404)
+        end_shell(resumed)
+    for target in (key, other):
+        with ws_connect(server, "/ws/" + target, token=token) as current:
+            live = response(current)["shell"]
+            assert live["number"] == 1 and live["id"] != original["id"]
+            with ws_connect(server, "/ws/" + target + selector, token=token) as stale:
+                rejected(stale, 4404)
+            end = "/api/session/end?project=" + target + "&session="
+            assert not c.post(end + original["id"]).json()["ended"]
+            assert c.post(end + live["id"]).json()["ended"]
+            assert_shell_closed(current, 4409)
 
 
 def test_old_number_cannot_take_over_or_end_new_shell_after_restart(start_server):
@@ -272,7 +319,9 @@ def test_old_number_cannot_take_over_or_end_new_shell_after_restart(start_server
     key = c.post("/api/connections", json=body).raise_for_status().json()["id"]
     url = f"/ws/{key}?session="
     with ws_connect(server, url + "new", token=c.cookies["wterm_token"]) as old:
-        assert response(old)["session"] == 2
+        status = response(old)
+        assert status["session"] == 2 and status["shell"]["number"] == 2
+        old_id = status["shell"]["id"]
         end_shell(old)
     server.stop()
 
@@ -282,10 +331,13 @@ def test_old_number_cannot_take_over_or_end_new_shell_after_restart(start_server
     with ws_connect(restarted, f"/ws/{key}", token=token) as primary, \
             ws_connect(restarted, url + "new", token=token) as owner:
         assert response(primary)["session"] == 1
-        assert response(owner)["session"] == 3
-        with ws_connect(restarted, url + "2", token=token) as stale:
-            rejected(stale, 4404)
-        assert not c.post(f"/api/session/end?project={key}&session=2").json()["ended"]
+        status = response(owner)
+        assert status["session"] == 3 and status["shell"]["number"] == 2
+        assert status["shell"]["id"] != old_id
+        for selector in ("2", old_id):
+            with ws_connect(restarted, url + selector, token=token) as stale:
+                rejected(stale, 4404)
+            assert not c.post(f"/api/session/end?project={key}&session={selector}").json()["ended"]
         assert c.get("/api/connections").json()["connections"][0]["sessions"] == [1, 3]
         send_line(owner, "printf 'OWNER-%s' OK")
         recv_until(owner, "OWNER-OK")
@@ -329,7 +381,8 @@ def test_session_selection_rejects_invalid_or_missing_targets(start_server):
     assert c.post(end + "new").status_code == 400
     with ws_connect(server, "/ws/" + key, token=token) as first:
         status_message(first)
-        for value in ("", "0", "02", "-1", "1.5", "2%23shell", "9" * 100):
+        for value in ("", "0", "02", "-1", "1.5", "2%23shell", "9" * 100,
+                      "a" * 31, "a" * 33, "x" * 32, "A" * 32):
             with ws_connect(server, f"/ws/{key}?session={value}", token=token) as ws:
                 rejected(ws, 4400)
             assert c.post(end + value).status_code == 400
@@ -355,11 +408,26 @@ def test_saved_remote_and_file_tab(start_server):
             status_message(ws)
             send_line(ws, "export WT_VALUE=original")
             with ws_connect(server, f"/ws/{ssh}?session=new", token=token) as extra:
-                assert response(extra)["session"] == 2
+                status = response(extra)
+                assert status["session"] == 2 and status["shell"]["number"] == 2
                 send_line(extra, 'export WT_VALUE=other; echo "SSH-$WT_VALUE"')
                 recv_until(extra, "SSH-other")
                 assert c.post(f"/api/session/end?project={ssh}&session=2").json()["ended"]
                 assert_shell_closed(extra, 4409)
+            # 20번까지 사용했던 연결도 다음 추가 탭은 #2로 표시한다.
+            with sqlite3.connect(server.root / "data/connections.sqlite3") as db:
+                db.execute("UPDATE shell_counters SET last_number=20 WHERE id=?", (ssh,))
+            with ws_connect(server, f"/ws/{ssh}?session=new", token=token) as fresh:
+                current = response(fresh)
+                assert current["session"] == 21
+                assert current["shell"]["number"] == 2
+                assert current["shell"]["id"] != status["shell"]["id"]
+                send_line(fresh, "printf 'FRESH-%s' SSH")
+                recv_until(fresh, "FRESH-SSH")
+            with ws_connect(server, f"/ws/{ssh}?session=" + current["shell"]["id"], token=token) as resumed:
+                assert "재접속" in status_message(resumed)
+                recv_until(resumed, "FRESH-SSH")
+                end_shell(resumed)
             send_line(ws, 'echo "SSH-$WT_VALUE"')
             recv_until(ws, "SSH-original")
             send_line(ws, "touch visible && printf 'file-%s' ok")

@@ -46,7 +46,7 @@ async function checkFileTabs(pc) {
   const active = pc.locator(".term-host.active");
   await active.locator(".sftp-list").getByText("새 폴더").click();
   await active.locator(".sftp-footer").getByText("빈 폴더입니다.").waitFor();
-  await files.getByText("#1 보기").click();
+  await files.getByText("세션 #1", {exact: true}).click();
   await active.locator(".sftp-list").getByText("한글 테스트.txt").waitFor();
   assert.equal(await pc.locator(".term-host.sftp").count(), 2);
   await more(pc, "서버 파일");
@@ -61,11 +61,18 @@ async function checkShellTabs(pc, mobile, id) {
   const name = "로컬 작업";
   const connection = row(pc, name);
   const screen = pc.locator(".term-host.active .xterm-rows");
-  const secondary = TEST_BASE + "/#" + id + "/shell/2";
+  const address = new RegExp("^#" + id + "/shell/[a-f0-9]{32}$");
+  const primary = pc.url();
+  assert.match(new URL(primary).hash, address);
+  const choice = (page, number) => row(page, name).getByText("세션 #" + number, {exact: true});
   await pc.locator(".pane-split-btn").click();
   await pc.getByRole("button", {name: "오른쪽 분할"}).click();
   await connection.locator(".connection-new").click();
-  await pc.waitForURL(secondary);
+  await pc.waitForURL(url => address.test(url.hash) && url.href !== primary);
+  const secondary = pc.url();
+  await choice(pc, 2).waitFor();
+  assert.equal(await choice(pc, 2).getAttribute("aria-label"), name + " 세션 #2 보기");
+  assert.equal(await choice(pc, 2).getAttribute("aria-current"), "true");
   const second = pc.locator(".pane").last().locator(".xterm-rows");
   await second.filter({hasText: /[$%#] /}).waitFor();
   await pc.keyboard.insertText('export WT_VALUE=second; echo "CREATED-$WT_VALUE"');
@@ -84,39 +91,75 @@ async function checkShellTabs(pc, mobile, id) {
   await pc.evaluate(() => window.sockets.find(s => s.url.includes("session=new")).close(3999));
   await second.filter({hasText: "재접속했습니다"}).waitFor();
   assert.equal(await pc.evaluate(() => window.sockets.filter(s => s.url.includes("session=new")).length), 1);
+  assert.equal(await pc.evaluate(() => new URL(window.sockets.at(-1).url).searchParams.get("session")),
+    secondary.split("/").at(-1));
   await pc.reload();
   await screen.filter({hasText: "CREATED-second"}).waitFor();
   assert.equal(await pc.locator(".tab").count(), 1);
   await pc.locator(".tab-close").click();
-  await connection.getByText("#2 재접속").click();
+  assert.equal(await choice(pc, 2).getAttribute("title"), name + " 세션 #2 재접속");
+  await choice(pc, 2).click();
   await screen.filter({hasText: "CREATED-second"}).waitFor();
-  await connection.getByText("#1 재접속").click();
+  assert.equal(pc.url(), secondary);
+  await choice(pc, 1).click();
   await screen.filter({hasText: "RESTORED-shell"}).waitFor();
+  assert.equal(pc.url(), primary);
 
   await row(mobile, name).locator(".connection-new").click();
-  await mobile.waitForURL(TEST_BASE + "/#" + id + "/shell/3");
+  await mobile.waitForURL(url => address.test(url.hash));
+  const third = mobile.url();
+  assert.equal(new Set([primary, secondary, third]).size, 3);
   await mobile.locator(".xterm-rows").filter({hasText: /[$%#] /}).waitFor();
   assert.equal(await mobile.locator("#sidebar").getAttribute("inert"), "");
   await mobile.locator("#sidebar-toggle").click();
-  await row(mobile, name).getByText("#3 보기").waitFor();
+  await choice(mobile, 3).waitFor();
+  assert.equal(await choice(mobile, 3).getAttribute("aria-current"), "true");
   await screenshot(mobile, "shells-mobile");
   assert.ok(await mobile.locator("#sidebar").evaluate(side => side.scrollWidth <= side.clientWidth));
+  // 모바일에서 이미 연 메뉴의 종료 대상은 화면 번호를 재사용해도 바뀌지 않는다.
+  await more(mobile, name);
   await more(pc, name);
   await action(pc, "세션 #2 종료");
-  await connection.getByText("#2 보기").waitFor({state: "detached"});
+  await choice(pc, 2).waitFor({state: "detached"});
   await open(pc, name);
   await pc.keyboard.insertText('echo "ALIVE-$WT_VALUE"');
   await pc.keyboard.press("Enter");
   await screen.filter({hasText: "ALIVE-shell"}).waitFor();
+  await connection.locator(".connection-new").click();
+  await pc.waitForURL(url => address.test(url.hash) && url.href !== primary);
+  const replacement = pc.url();
+  assert.equal(new Set([primary, secondary, third, replacement]).size, 4);
+  await screen.filter({hasText: /[$%#] /}).waitFor();
+  await choice(pc, 2).waitFor();
+  assert.deepEqual(await connection.locator(".connection-sessions button").allTextContents(),
+    ["세션 #1", "세션 #2", "세션 #3"]);
+  assert.equal(await pc.locator(".tab.active .tab-agent").textContent(), "로컬 셸 #2");
+  await pc.getByText("로컬 셸 #2 종료", {exact: true}).waitFor();
+  assert.equal(mobile.url(), third);
+  const stale = mobile.waitForRequest(req => req.url().includes("/api/session/end?"));
+  await action(mobile, "세션 #2 종료");
+  assert.equal(new URL((await stale).url()).searchParams.get("session"), secondary.split("/").at(-1));
+  await dialog(mobile).waitFor({state: "hidden"});
+  assert.equal(await choice(mobile, 3).getAttribute("aria-current"), "true");
   await more(pc, name);
   await action(pc, "세션 #3 종료");
   await mobile.locator(".tab-dot.disconnected").waitFor();
-  await mobile.goto(secondary);
-  await mobile.reload();
-  await row(mobile, name).locator(".connection-dot.live").waitFor({state: "attached"});
-  assert.equal(await mobile.locator(".tab").count(), 0);
-  assert.equal(await mobile.evaluate(() => window.sockets.filter(s => s.url.includes("/ws/")).length), 0);
-  console.log("independent tabs, numbered reconnect, hash, cross-device creation and targeted end OK");
+  for (const oldURL of [secondary, TEST_BASE + "/#" + id + "/shell/2"]) {
+    await mobile.goto(oldURL);
+    await mobile.reload();
+    await row(mobile, name).locator(".connection-dot.live").waitFor({state: "attached"});
+    assert.equal(await mobile.locator(".tab").count(), 0);
+    assert.equal(await mobile.evaluate(() => window.sockets.filter(s => s.url.includes("/ws/")).length), 0);
+  }
+  await choice(pc, 2).click();
+  assert.equal(pc.url(), replacement);
+  await pc.keyboard.insertText("printf 'REUSED-%s' OK");
+  await pc.keyboard.press("Enter");
+  await screen.filter({hasText: "REUSED-OK"}).waitFor();
+  await more(pc, name);
+  await action(pc, "세션 #2 종료");
+  await choice(pc, 2).waitFor({state: "detached"});
+  console.log("independent tabs, ID reconnect, reusable labels, stale URLs and targeted end OK");
 }
 
 (async () => {
