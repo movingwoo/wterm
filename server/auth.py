@@ -85,6 +85,13 @@ class AuthManager:
         token = cookies.get(AUTH_COOKIE)
         return token is not None and self._key_valid(self._token_key(token))
 
+    def same_login(self, owner: WebSocket, ws: WebSocket) -> bool:
+        """이미 인증된 두 소켓에 같은 로그인 토큰이 등록되어 있는지 확인한다."""
+        if self.password_hash is None:
+            return True
+        key = self._ws_tokens.get(ws)
+        return key is not None and self._ws_tokens.get(owner) == key and self._key_valid(key)
+
     async def _close_unauthed(self, ws: WebSocket, reason: str) -> None:
         closer = self._ws_closers.get(ws)
         try:

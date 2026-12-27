@@ -16,9 +16,14 @@ const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH } = proc
     const files = page.waitForEvent("websocket", socket => socket.url().includes("/api/sftp/ws"));
     const original = path.join(TEST_DIR, "original");
     fs.writeFileSync(original, "keep");
+    fs.writeFileSync(path.join(TEST_DIR, "preview.png"), Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
     await page.locator(".open-files").click();
     const closed = (await files).waitForEvent("close");
     await page.locator(".sftp-list").getByText("새 폴더").waitFor();
+    await page.locator(".image-file").dblclick();
+    await page.locator(".image-viewer canvas").waitFor();
+    await page.locator(".tab:has(.tab-agent.sftp)").click();
     await page.locator('.sftp input[type="file"]').setInputFiles(["original", "pending"].map(name => ({
       name, mimeType: "text/plain", buffer: Buffer.from("new"),
     })));
@@ -27,6 +32,7 @@ const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH } = proc
     await page.locator("#connection-editor").waitFor();
     await page.locator("#login-overlay.visible").waitFor();
     await closed;
+    assert.equal(await page.locator(".image-viewer").count(), 0);
     await page.locator("#connection-editor").waitFor({state: "hidden"});
     await page.locator(".sftp-list tbody tr").first().waitFor({state: "detached"});
     assert.equal(await page.locator(".sftp-queue li").count(), 0);

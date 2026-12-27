@@ -275,9 +275,12 @@ class Session:
         """초기 status와 모든 기기의 연결 목록에 같은 ID와 표시 번호를 보낸다."""
         return {"id": self.session_id, "number": self.display_number}
 
-    def send_status(self, message: str, *, session: int | None = None) -> None:
+    def send_status(self, message: str, *, session: int | None = None,
+                    image_source: str | None = None) -> None:
         """PTY 출력과 순서가 섞이지 않도록 status도 같은 writer에 넣는다."""
         payload: dict[str, object] = {"type": "status", "message": message}
+        if image_source:
+            payload["image_source"] = image_source
         if session is not None:
             payload["session"] = session
             payload["shell"] = self.shell_info()

@@ -32,7 +32,8 @@ from .audit import (
     setup_audit_logging,
 )
 from .auth import AuthManager
-from .config import CONFIG_PATH, load_config
+from .config import CONFIG_PATH, Project, load_config
+from .images import ImageHub
 from .connections import Catalog, CatalogError
 from .project_status import ProjectStatusHub
 from .sftp import serve as serve_sftp
@@ -45,6 +46,7 @@ PID_FILE = BASE_DIR / "logs" / "wterm.pid"
 
 config = load_config()
 auth = AuthManager(config.password_hash)
+images = ImageHub(auth)
 manager = SessionManager(
     grace_seconds=config.grace_seconds,
     idle_seconds=config.idle_seconds,
@@ -371,6 +373,25 @@ async def edit_catalog(request: Request):
     return row or {"ok": True}
 
 
+@app.websocket("/api/images/ws")
+async def image_ws(ws: WebSocket):
+    client = _peer(ws)
+    if not origin_allowed(ws):
+        _audit_throttled("image-reject", client, "origin")
+        await ws.close(code=4403)
+        return
+    await ws.accept()
+    if not auth.is_authed(ws.cookies):
+        _audit_throttled("image-reject", client, "unauthorized")
+        await ws.close(code=4401)
+        return
+    watchdog = auth.register_socket(ws)
+    try:
+        await images.serve(ws)
+    finally:
+        auth.unregister_socket(ws, watchdog)
+
+
 @app.websocket("/api/sftp/ws")
 async def sftp_ws(ws: WebSocket, project: str = ""):
     """목록·전송·파일 관리 요청은 같은 인증 소켓의 FileTab에서 순서대로 처리한다."""
@@ -401,9 +422,11 @@ async def sftp_ws(ws: WebSocket, project: str = ""):
         project_status.changed()
     watchdog = auth.register_socket(ws)
     _audit("sftp-open", client=client, project=project)
+    source = images.attach(ws, target)
     try:
-        await serve_sftp(ws, target, auth)
+        await serve_sftp(ws, target, auth, source)
     finally:
+        await images.detach(source)
         auth.unregister_socket(ws, watchdog)
         del catalog.file_tabs[project][ws]
         if not catalog.file_tabs[project]:
@@ -572,7 +595,10 @@ async def terminal_ws(
                 )
                 message = "셸 세션을 시작합니다."
         await session.attach(ws)
-        session.send_status(message, session=number if saved else None)
+        # 설정을 편집한 뒤에도 이 셸을 기동할 때의 폴더와 SSH 접속 정보를 사용한다.
+        target = Project(project_name, session.cwd, ssh=session.ssh, transport=session.transport)
+        source = images.attach(ws, target, session)
+        session.send_status(message, session=number if saved else None, image_source=source.id)
 
     # 사후 조사에서 가장 중요한 줄. "어느 시각에 어느 프로젝트에서 무엇이 떴나"가
     # 여기 남는다. 실행된 명령이나 터미널 내용은 남기지 않는다.
@@ -631,6 +657,7 @@ async def terminal_ws(
     finally:
         auth.unregister_socket(ws, watchdog)
         await session.detach(ws)
+        await images.detach(source)
         _audit(
             "ws-close", client=client, project=project_name, agent=agent,
             seconds=int(time.monotonic() - opened_at), session=session.session_id if saved else number,

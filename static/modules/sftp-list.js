@@ -1,8 +1,9 @@
+import { imageName } from "./image-link.js";
 import { button, createFileDialog, dateLabel, element, modeLabel, sizeLabel, validName } from "./sftp-ui.js";
 
 const collator = new Intl.Collator("ko", { numeric: true });
 
-export function createFileList(host, { note, navigate, change, upload, download }) {
+export function createFileList(host, { note, navigate, change, upload, download, preview }) {
   const toolbar = element("div", "", "sftp-tools");
   // 입력 중인 경로와 서버가 마지막으로 확인한 폴더를 분리한다.
   let cwd = "";
@@ -49,6 +50,13 @@ export function createFileList(host, { note, navigate, change, upload, download 
   const refresh = button("새로고침", () => navigate());
   const send = button("업로드", () => picker.click());
   const save = button("다운로드 (0)", () => download(selected().filter(item => !item.directory)), "sftp-save");
+  function showImage(item) {
+    if (item && !item.directory && imageName(item.name)) {
+      preview((cwd === "/" ? "" : cwd) + "/" + item.name);
+    }
+  }
+  const viewImage = button("미리보기", () => showImage(selected()[0]), "sftp-preview");
+  viewImage.hidden = true;
   const more = button("⋯", () => {
     const box = more.getBoundingClientRect();
     if (menu.hidden) openMenu(box.right, box.bottom + 4);
@@ -56,7 +64,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
   }, "sftp-more");
   more.setAttribute("aria-label", "파일 작업");
   more.setAttribute("aria-expanded", "false");
-  toolbar.append(parent, path, refresh, send, save, more, picker);
+  toolbar.append(parent, path, refresh, send, viewImage, save, more, picker);
 
   const menu = element("div", "", "sftp-menu");
   menu.hidden = true;
@@ -108,6 +116,7 @@ export function createFileList(host, { note, navigate, change, upload, download 
     all.disabled = !entries.length;
     all.checked = items.length > 0 && items.length === entries.length;
     all.indeterminate = items.length > 0 && !all.checked;
+    viewImage.hidden = items.length !== 1 || files.length !== 1 || !imageName(files[0].name);
     save.disabled = !files.length;
     save.textContent = "다운로드 (" + files.length + ")";
     const total = files.some(file => file.size == null) ? null : files.reduce((sum, file) => sum + file.size, 0);
@@ -171,6 +180,10 @@ export function createFileList(host, { note, navigate, change, upload, download 
       } else {
         stem.textContent = item.name;
         name.append(stem);
+      }
+      if (!item.directory && imageName(item.name)) {
+        name.classList.add("image-file");
+        name.ondblclick = () => showImage(item);
       }
       cell.append(name);
       if (failures.has(item.name)) {

@@ -14,6 +14,7 @@
 | 로컬·SSH 셸의 PTY, 재접속, 출력과 종료 | [session.py](../server/session.py) |
 | 터미널 창 배치와 탭 이동 | [pane-layout.js](../static/modules/pane-layout.js) · [pane-dock.js](../static/modules/pane-dock.js) |
 | 파일 탭, 전송, 호스트 키 검증 | [sftp.py](../server/sftp.py) · [host_keys.py](../server/host_keys.py) |
+| 이미지 접근 범위, 파일 검사, 링크와 뷰어 | [images.py](../server/images.py) · [image_files.py](../server/image_files.py) · [image-link.js](../static/modules/image-link.js) · [image-channel.js](../static/modules/image-channel.js) · [image-viewer.js](../static/modules/image-viewer.js) |
 | 파일 탭 연결, 목록, 전송 대기열, 대화상자 | [sftp.js](../static/modules/sftp.js) · [sftp-list.js](../static/modules/sftp-list.js) · [sftp-transfer.js](../static/modules/sftp-transfer.js) · [sftp-ui.js](../static/modules/sftp-ui.js) |
 | 탭과 분할 창, 입력, 목록과 편집 화면 | [app.js](../static/app.js) · [modules](../static/modules/) · [style.css](../static/style.css) |
 
@@ -43,6 +44,7 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 | `WS /ws/{id}?session=new` | 저장한 로컬 셸 또는 SSH 연결에 새 셸을 추가합니다. 첫 `status`의 `shell`에 ID와 표시 번호를 받습니다. |
 | `WS /ws/{id}?session={shell.id}` | 해당 연결에서 실행 중인 셸에만 다시 연결합니다. 이미 끝났으면 4404로 닫습니다. |
 | `WS /api/sftp/ws?project={id}` | 파일 탭 하나의 SFTP 연결과 전송을 담당합니다. |
+| `WS /api/images/ws` | 원본 셸 또는 파일 탭 하나에 연결된 이미지 읽기 요청을 처리합니다. |
 
 `POST /api/connections`에서 새 서버와 연결을 함께 등록하는 요청 본문 예시입니다.
 두 항목을 한 트랜잭션에 저장합니다. 기존 서버는 `server` 대신 `server_id`로 참조합니다.
@@ -96,6 +98,21 @@ WebSocket은 [Origin 검사](configuration.md#프록시와-origin)를 거칩니�
 
 변경 요청에는 `done` 또는 오류 코드가 담긴 `error`로 응답합니다. 여러 항목을 처리할 때는
 각 실패를 기록하고 마지막에 한 번 목록을 갱신합니다. 파일 이름과 내용은 감사 로그에 남기지 않습니다.
+
+### 이미지 요청과 응답
+
+터미널의 첫 `status`와 파일 탭의 첫 `list`에 해당 소켓에서만 유효한 `image_source`가 포함됩니다.
+이미지를 처음 열 때 전용 소켓을 연결하고 `{"source":"…","path":"/work/result.png","reuse":[]}`를 보냅니다.
+`reuse`에는 같은 페이지에 열린 파일 탭들의 `image_source`를 보냅니다. 서버는 로그인 토큰과
+기존 소켓의 접속 정보를 대조합니다. 셸의 설정을 편집해도 실행 중인 셸의 시작 폴더와 접속 정보를 사용합니다.
+
+각 요청은 이미지 원본을 담은 바이너리 메시지 하나 또는 `{"type":"error","code":"…"}`로 끝납니다.
+새 SFTP 접속이 필요하면 파일 탭과 같은 지문 확인과 인증 절차를 거칩니다. 원본 소켓이 닫히면
+해당 ID와 이미지 연결도 폐기합니다. 이미지 경로와 ID는 브라우저 주소나 상태 목록에 넣지 않습니다.
+
+xterm.js 6.0의 OSC 8 셀 조회는 `image-link.js`에 모았습니다. 터치에서 마우스 호버 없이
+대상을 찾고 클릭이 PTY로 전달되기 전에 처리하기 위해 내부 API를 사용합니다.
+xterm.js를 업데이트할 때 [이미지 브라우저 검사](../tests/browser/images.cjs)로 확인하세요.
 
 ## 기본 검사
 

@@ -3,6 +3,8 @@ import { createProjectStatusChannel } from "./modules/project-status.js";
 import { createThemeController } from "./modules/theme.js";
 import { createKeyBar } from "./modules/key-bar.js";
 import { createFileBrowser } from "./modules/sftp.js";
+import { createImageChannel } from "./modules/image-channel.js";
+import { createImageViewer } from "./modules/image-viewer.js";
 import { installWebkitIme } from "./modules/webkit-ime.js";
 import { createCopyDialog, installTerminalSelection, requestBrowserCopy } from "./modules/terminal-copy.js";
 import { createUpdates } from "./modules/updates.js";
@@ -84,10 +86,11 @@ import { createPaneDock } from "./modules/pane-dock.js";
   }
 
   function labelTab(tab) {
-    const row = saved(tab.name);
+    const row = tab.agent === "image" ? null : saved(tab.name);
     tab.nameEl.textContent = row?.name || tab.name;
     const remoteShell = tab.agent === "shell" && lastProjects.find(p => p.name === tab.name)?.ssh;
-    tab.agentEl.textContent = methodLabel[row?.method || (remoteShell ? "ssh" : tab.agent)];
+    tab.agentEl.textContent = tab.agent === "image" ? "이미지"
+      : methodLabel[row?.method || (remoteShell ? "ssh" : tab.agent)];
     if (row) {
       tab.agentEl.textContent += tab.session.id === "new" ? " …" : " #" + tab.session.number;
       // 종료 후에도 출력은 남긴다. 같은 번호를 받은 새 탭과 구분한다.
@@ -119,7 +122,13 @@ import { createPaneDock } from "./modules/pane-dock.js";
     projectSidebar.closeEditor();
     copyDialog.close();
     // 다른 소켓에서 만료를 먼저 알리더라도 파일 대화상자와 전송을 즉시 정리한다.
-    for (const tab of allTabs()) tab.files?.revoke();
+    for (const tab of allTabs()) {
+      if (tab.image) closeTab(tab);
+      else {
+        setImageChannel(tab, null);
+        tab.files?.revoke();
+      }
+    }
     loginErrorEl.textContent = message || "";
     loginOverlayEl.classList.add("visible");
     loginPasswordEl.focus();
@@ -787,7 +796,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       pane.el.classList.toggle("focused", pane === focusedPane && panes.length > 1);
       pane.el.classList.toggle("empty", pane.tabs.length === 0);
       pane.searchBtnEl.disabled = !pane.activeTab?.term;
-      pane.searchBtnEl.hidden = pane.activeTab?.agent === "sftp";
+      pane.searchBtnEl.hidden = !!pane.activeTab && !pane.activeTab.term;
       pane.copyBtnEl.hidden = !pane.activeTab?.term;
       if (pane.searchBtnEl.disabled && !pane.searchEl.hidden) closeSearch(pane, { focus: false });
       for (const t of pane.tabs) {
@@ -807,7 +816,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       }
     });
     document.body.classList.toggle("session-open", allTabs().length > 0);
-    document.body.classList.toggle("files-active", activeTab()?.agent === "sftp");
+    document.body.classList.toggle("files-active", !!activeTab() && !activeTab().term);
   }
 
   function activateTab(tab) {
@@ -836,6 +845,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     fitTab(tab);
     refreshPaneSearch(pane);
     tab.term?.focus();
+    if (tab.image) tab.hostEl.focus({ preventScroll: true });
     renderProjects();
   }
 
@@ -903,8 +913,26 @@ import { createPaneDock } from "./modules/pane-dock.js";
     return { term, fitAddon, searchAddon };
   }
 
+  function setImageChannel(tab, id) {
+    tab.imageChannel?.dispose();
+    const files = () => allTabs().filter(t => t.files && t.imageChannel).map(t => t.imageChannel.id);
+    tab.imageChannel = id ? createImageChannel(id, files, showLogin) : null;
+  }
+
+  function openImage(owner, path) {
+    const channel = owner.imageChannel;
+    if (!channel || !owner.pane || loginOverlayEl.classList.contains("visible")) return;
+    let tab = allTabs().find(t => t.image?.channel === channel && t.image.path === path);
+    if (!tab) {
+      tab = createTab(path.split("/").pop(), "image", { id: 1 }, owner.pane);
+      tab.image = createImageViewer(tab.hostEl, channel, path, (cls, text) => setTabStatus(tab, cls, text));
+    }
+    activateTab(tab);
+    tab.image.load();
+  }
+
   function createTab(name, agent, session, pane) {
-    const { term, fitAddon, searchAddon } = agent === "sftp" ? {} : createTerminal();
+    const { term, fitAddon, searchAddon } = agent === "shell" ? createTerminal() : {};
     const hostEl = document.createElement("div");
     hostEl.className = "term-host";
 
@@ -938,7 +966,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 탭을 닫아도 세션은 죽지 않는다. 소켓만 떨어지므로 서버는 grace 동안
     // 프로세스를 붙들고, 그 안에 다시 열면 화면째 복원된다.
     closeEl.title = term ? "탭 닫기 (세션은 유예 시간 동안 서버에 남아 있습니다)"
-      : "파일 탭 닫기 (전송 취소 및 SFTP 연결 종료)";
+      : agent === "sftp" ? "파일 탭 닫기 (전송 취소 및 SFTP 연결 종료)" : "이미지 탭 닫기";
 
     el.append(dotEl, nameEl, agentEl, moveEl, closeEl);
 
@@ -995,14 +1023,18 @@ import { createPaneDock } from "./modules/pane-dock.js";
     term?.open(hostEl);
     if (term) {
       tab.ime = installWebkitIme(term);
-      tab.disposeSelection = installTerminalSelection(term, IS_MAC);
+      tab.disposeSelection = installTerminalSelection(term, IS_MAC, path => openImage(tab, path));
     }
     setTabStatus(tab, "disconnected", "연결 안 됨");
-    if (!term) {
+    if (agent === "sftp") {
       tab.files = createFileBrowser(hostEl, name, showLogin, (cls, message) => {
         tab.failed = cls === "disconnected";
         setTabStatus(tab, cls, cls === "connected" ? label(tab) + " 연결됨" : message);
         renderProjects();
+      }, {
+        open: path => openImage(tab, path),
+        connect: id => setImageChannel(tab, id),
+        disconnect: () => setImageChannel(tab, null),
       });
     }
     return tab;
@@ -1016,6 +1048,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
     clearTimeout(tab.reconnectTimer);
     if (tab.ws) tab.ws.close();
     tab.ws = null;
+    tab.image?.dispose();
+    setImageChannel(tab, null);
     tab.files?.dispose();
     tab.ime?.dispose();
     tab.disposeSelection?.();
@@ -1072,7 +1106,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     if (!hashRestored) return;
     const tab = activeTab();
     const id = tab?.session.id;
-    const hash = tab && !awaitingShellId(tab)
+    const hash = tab && tab.agent !== "image" && !awaitingShellId(tab)
       ? `#${encodeURIComponent(tab.name)}/${tab.agent}` + (id === 1 ? "" : "/" + id)
       : "";
     if (location.hash === hash) return;
@@ -1192,6 +1226,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       if (typeof ev.data === "string") {
         const msg = JSON.parse(ev.data);
         if (msg.type === "status") {
+          if (msg.image_source) setImageChannel(tab, msg.image_source);
           if (msg.shell) {
             // 목록 동기화가 끊기면 기본 셸을 다시 연 뒤에야 같은 UUID임을 알 수 있다.
             // 방금 붙은 소켓과 replay를 유지하고 이전 탭의 재연결 타이머까지 정리한다.
@@ -1205,6 +1240,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
           }
           tab.term.write(`\r\n${noticeSgr("info")}[W-Term] ${msg.message}\x1b[0m\r\n`);
         } else if (msg.type === "exit") {
+          setImageChannel(tab, null);
           tab.failed = msg.code === 255 && !!saved(tab.name)?.server_id;
           markShellEnded(tab);
           renderProjects();
@@ -1227,6 +1263,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       if (tab.ws !== sock) return; // 이미 다른 연결로 교체됨
       tab.ime?.clear();
       tab.ws = null;
+      setImageChannel(tab, null);
       if (ev.code === 4408 || ev.code === 4409 || ev.code === 4404) markShellEnded(tab);
       // 오리진 거절(4403)은 여기로 오지 않는다. 서버가 accept 전에 닫아 핸드셰이크가
       // HTTP 403으로 끝나고, 브라우저는 그것을 1006으로만 알려준다. 아래 재연결
@@ -1291,6 +1328,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     const previous = catalog;
     catalog = { servers, connections };
     for (const tab of allTabs()) {
+      if (tab.image) continue;
       const row = saved(tab.name);
       if (row && agentFor(row) === tab.agent) {
         // 다른 소켓에서 종료 알림보다 늦게 도착한 스냅샷에도 같은 판정을 적용한다.
