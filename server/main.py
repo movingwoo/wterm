@@ -448,14 +448,19 @@ async def end_session(request: Request, project: str, agent: str = "shell"):
         _audit("session-end-reject", reason="bad-agent", client=client, agent=agent)
         return JSONResponse({"ok": False}, status_code=400)
     try:
-        number = catalog.session_number(project, request.query_params.get("session"))
+        number, session_id = catalog.session_target(project, request.query_params.get("session"))
     except CatalogError:
         _audit("session-end-reject", reason="bad-session", client=client, project=project)
         return JSONResponse({"ok": False}, status_code=400)
     # 이미 없는 세션이어도 200이다. 종료 버튼을 누른 사람이 원한 상태가 곧
     # 그것이고, 라이브 여부는 클라이언트가 받은 직전 스냅샷과 어긋날 수 있다.
-    ended = await manager.end(shell_key(project, number))
-    _audit("session-end", client=client, project=project, agent=agent, session=number, ended=ended)
+    saved = project in catalog.connections
+    ended_id = None
+    if number is not None:
+        ended_id = await manager.end(shell_key(project, number), session_id=session_id)
+    ended = ended_id is not None
+    _audit("session-end", client=client, project=project, agent=agent,
+           session=ended_id if saved and ended else session_id or number, ended=ended)
     return JSONResponse({"ok": True, "ended": ended})
 
 
@@ -520,8 +525,9 @@ async def terminal_ws(
     try:
         if requested == "new":
             number = await catalog.reserve_shell(project_name)
+            session_id = None
         else:
-            number = catalog.session_number(project_name, requested)
+            number, session_id = catalog.session_target(project_name, requested)
     except CatalogError as exc:
         _audit("ws-reject", reason="bad-session", client=client, project=project_name)
         await ws.close(code=4400, reason=str(exc))
@@ -529,6 +535,11 @@ async def terminal_ws(
     except (sqlite3.Error, OSError):
         _audit("catalog-error", client=client, action="reserve-shell")
         await ws.close(code=1011, reason="새 셸 번호를 저장할 수 없습니다.")
+        return
+
+    if number is None:
+        _audit("ws-reject", reason="session-ended", client=client, project=project_name, session=session_id)
+        await ws.close(code=4404, reason="이미 종료된 세션입니다.")
         return
 
     session_key = shell_key(project_name, number)
@@ -543,14 +554,14 @@ async def terminal_ws(
                 await ws.close(code=4401)
                 return
             saved = catalog.connections.get(project_name)
-            session = manager.get_live(session_key)
+            session = manager.get_live(session_key, session_id=session_id)
             if session is not None:
                 action = "reattach"
                 message = "실행 중인 세션에 재접속했습니다."
             elif requested not in (None, "new"):
                 # 목록을 받은 뒤 종료된 세션의 주소로 새 셸을 시작하지 않는다.
                 _audit("ws-reject", reason="session-ended", client=client,
-                       project=project_name, session=number)
+                       project=project_name, session=session_id or number)
                 await ws.close(code=4404, reason="이미 종료된 세션입니다.")
                 return
             else:
@@ -567,7 +578,8 @@ async def terminal_ws(
     # 여기 남는다. 실행된 명령이나 터미널 내용은 남기지 않는다.
     _audit(
         "ws-open", client=client, project=project_name, agent=agent,
-        mode=mode, action=action, remote=None if saved else project.ssh, session=number,
+        mode=mode, action=action, remote=None if saved else project.ssh,
+        session=session.session_id if saved else number,
     )
     opened_at = time.monotonic()
 
@@ -621,7 +633,7 @@ async def terminal_ws(
         await session.detach(ws)
         _audit(
             "ws-close", client=client, project=project_name, agent=agent,
-            seconds=int(time.monotonic() - opened_at), session=number,
+            seconds=int(time.monotonic() - opened_at), session=session.session_id if saved else number,
         )
 
 

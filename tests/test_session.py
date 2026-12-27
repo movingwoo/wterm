@@ -182,6 +182,30 @@ def test_replay_live_status_and_final_output_exit_close_are_serialized(monkeypat
     asyncio.run(scenario())
 
 
+def test_end_rechecks_session_id_after_waiting_for_default_shell_lock(monkeypatch):
+    async def unexpected_end(self):
+        raise AssertionError("이전 셸의 종료 요청이 교체된 셸에 전달됨")
+
+    monkeypatch.setattr(Session, "end_now", unexpected_end)
+
+    async def scenario():
+        manager = SessionManager(60)
+        old = _session()
+        key = old.project_name
+        manager.sessions[key] = old
+        async with manager.transition(key):
+            end = asyncio.create_task(manager.end(key, session_id=old.session_id))
+            await asyncio.sleep(0)
+            assert not end.done()
+            current = _session()
+            manager.sessions[key] = current
+        assert not await end
+        assert manager.get_live(key, session_id=old.session_id) is None
+        assert manager.get_live(key, session_id=current.session_id) is current
+
+    asyncio.run(scenario())
+
+
 def test_session_transition_lock_is_per_key_not_global():
     async def scenario():
         manager = SessionManager(60)

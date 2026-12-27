@@ -22,6 +22,7 @@ import signal
 import struct
 import termios
 import time
+import uuid
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from collections.abc import Callable
@@ -98,8 +99,12 @@ class Session:
         grace_expired: Callable[["Session"], Awaitable[None]] | None = None,
         idle_expired: Callable[["Session"], Awaitable[None]] | None = None,
         transport: SSHOptions | None = None,
+        display_number: int = 1,
     ):
         self.project_name = project_name
+        # 같은 기본 셸 키를 다시 사용해도 이전 탭이 새 프로세스에 붙지 않게 한다.
+        self.session_id = uuid.uuid4().hex
+        self.display_number = display_number
         self.cwd = cwd
         self.grace_seconds = grace_seconds
         self.idle_seconds = idle_seconds
@@ -266,11 +271,16 @@ class Session:
         done = self._loop.create_future()
         return self._enqueue_outbound(_Outbound(kind, payload, done))
 
+    def shell_info(self) -> dict[str, str | int]:
+        """초기 status와 모든 기기의 연결 목록에 같은 ID와 표시 번호를 보낸다."""
+        return {"id": self.session_id, "number": self.display_number}
+
     def send_status(self, message: str, *, session: int | None = None) -> None:
         """PTY 출력과 순서가 섞이지 않도록 status도 같은 writer에 넣는다."""
         payload: dict[str, object] = {"type": "status", "message": message}
         if session is not None:
             payload["session"] = session
+            payload["shell"] = self.shell_info()
         self._enqueue_outbound(_Outbound("text", json.dumps(payload)))
 
     async def _outbound_writer(
@@ -692,6 +702,12 @@ def shell_key(project: str, number: int = 1) -> str:
     return f"{project}#shell" if number == 1 else f"{project}#shell:{number}"
 
 
+def _shell_parts(key: str) -> tuple[str, int]:
+    # 기존 프로젝트 이름에도 #이 들어갈 수 있다.
+    project, _, agent = key.rpartition("#")
+    return project, int(agent.partition(":")[2] or "1")
+
+
 class SessionManager:
     """세션 키별로 PTY와 상태 전환 잠금을 관리한다."""
 
@@ -721,7 +737,7 @@ class SessionManager:
         async with self._lock_for(session_key):
             yield
 
-    def get_live(self, project_name: str) -> Session | None:
+    def get_live(self, project_name: str, *, session_id: str | None = None) -> Session | None:
         s = self.sessions.get(project_name)
         if s is not None and not s.alive:
             del self.sessions[project_name]
@@ -734,6 +750,9 @@ class SessionManager:
         # 쪽이 자기가 넣은 항목인지 확인하고 지운다.
         if s is not None and s.terminating:
             return None
+        # 키 잠금을 기다리는 동안 기본 셸이 종료되고 새로 열렸을 수 있다.
+        if s is not None and session_id is not None and s.session_id != session_id:
+            return None
         return s
 
     def live_shells(self) -> dict[str, dict[int, Session]]:
@@ -742,11 +761,21 @@ class SessionManager:
         for key in list(self.sessions):
             session = self.get_live(key)
             if session is not None:
-                # 기존 프로젝트 이름에도 #이 들어갈 수 있다.
-                project, _, agent = key.rpartition("#")
-                number = int(agent.partition(":")[2] or "1")
+                project, number = _shell_parts(key)
                 result.setdefault(project, {})[number] = session
         return result
+
+    def _display_number(self, key: str) -> int:
+        # 연결의 #shells 잠금 안에서 기동과 함께 배정한다. 유예 중인 셸도
+        # 번호를 유지하고, 종료된 셸의 빈자리만 다음 추가 셸에 넘긴다.
+        project, serial = _shell_parts(key)
+        if serial == 1:
+            return 1
+        used = {shell.display_number for shell in self.live_shells().get(project, {}).values()}
+        number = 2
+        while number in used:
+            number += 1
+        return number
 
     def _session_changed(self, key: str) -> None:
         # 구독자가 없어도 자연 종료한 추가 셸의 replay 버퍼를 회수한다.
@@ -769,6 +798,7 @@ class SessionManager:
         session = Session(
             project_name, cwd, self.grace_seconds,
             ssh=ssh, idle_seconds=self.idle_seconds,
+            display_number=self._display_number(project_name),
             transport=transport,
             project_env=project_env,
             state_changed=lambda: self._session_changed(project_name),
@@ -781,21 +811,22 @@ class SessionManager:
             self._state_changed()
         return session
 
-    async def end(self, project_name: str) -> bool:
-        """라이브 세션을 즉시 종료한다. 끝낼 것이 있었으면 True.
+    async def end(self, project_name: str, *, session_id: str | None = None) -> str | None:
+        """라이브 세션을 즉시 종료한다. 실제 종료한 셸의 UUID를 반환하고 없으면 None을 반환한다.
 
+        숫자로 요청해도 감사 기록에는 잠금 안에서 확인한 셸의 UUID를 쓴다.
         유예 타이머를 먼저 끊는다 — 소켓이 이미 떨어진 세션이면 그쪽도 곧
         terminate를 부르고, 둘이 겹치면 죽은 pid를 두 번 거두게 된다.
         """
         async with self.transition(project_name):
-            session = self.get_live(project_name)
+            session = self.get_live(project_name, session_id=session_id)
             if session is None:
-                return False
+                return None
             session.cancel_grace()
             await session.end_now()
             if self.sessions.get(project_name) is session:
                 del self.sessions[project_name]
-            return True
+            return session.session_id
 
     async def _expire_grace(self, project_name: str, session: Session) -> None:
         """grace 만료와 재접속/종료/기동를 같은 키 lock에서 선형화한다."""

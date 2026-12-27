@@ -235,16 +235,23 @@ class Catalog:
         row = self.connections.get(key)
         return row is None or agent_for(row) == agent
 
-    def session_number(self, key: str, value: str | None) -> int:
+    def session_target(self, key: str, value: str | None) -> tuple[int | None, str | None]:
         """번호를 생략하면 기본 셸, 새 탭 요청이면 이 연결에서 쓰지 않은 번호다.
 
         이 함수는 기본 셸과 기존 번호만 해석한다. 새 번호는 reserve_shell에서 별도로 발급한다.
+        ID로 찾은 셸은 키 잠금 안에서 같은 ID인지 다시 확인한다. 이미 끝난 ID에는
+        번호를 반환하지 않는다. 구버전의 숫자 주소는 기존 발급 번호로만 해석한다.
         """
         if value is None or value == "1":
-            return 1
-        if key in self.connections and re.fullmatch(r"[1-9][0-9]{0,8}", value):
-            return int(value)
-        raise CatalogError("잘못된 세션 번호입니다.")
+            return 1, None
+        if key in self.connections:
+            if _valid_id(value):
+                shells = self.manager.live_shells().get(key, {})
+                number = next((n for n, shell in shells.items() if shell.session_id == value), None)
+                return number, value
+            if re.fullmatch(r"[1-9][0-9]{0,8}", value):
+                return int(value), None
+        raise CatalogError("잘못된 세션 ID입니다.")
 
     def _reserve_number(self, key):
         # 기기마다 별도로 번호를 고르면 동시에 연 두 탭이 서로를 끊을 수 있다.
@@ -285,6 +292,9 @@ class Catalog:
         result = dict(row, live=bool(running))
         if shells:
             result["sessions"] = sorted(shells)
+            result["shells"] = [
+                shell.shell_info() for shell in sorted(shells.values(), key=lambda s: s.display_number)
+            ]
         if running:
             current = self.resolve(row["id"])
             if any(project != current for project in running):

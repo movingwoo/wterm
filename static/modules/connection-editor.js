@@ -214,15 +214,15 @@ export function createConnectionEditor({ getCatalog, showLogin, endConnection })
     view(row.name, "actions", row);
     const file = row.method === "sftp";
     actions.append(button("편집", () => edit(row)), button("복제", () => edit(row, true)));
-    for (const number of sessions.length ? sessions : [null]) {
+    for (const { id, number } of sessions.length ? sessions : [{}]) {
       const numbered = sessions.length > 1 || number > 1;
       const end = button(numbered ? "세션 #" + number + " 종료" : "세션 종료", () => {
         const label = numbered ? number + "번 세션" : "세션";
         if (confirm("‘" + row.name + "’의 " + label + "을 종료할까요?")) {
-          perform(() => endConnection(row, number));
+          perform(() => endConnection(row, id));
         }
       });
-      end.disabled = !number;
+      end.disabled = !id;
       actions.append(end);
     }
     const del = button("삭제", () => remove("connections", row), "danger");
