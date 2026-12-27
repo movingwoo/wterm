@@ -1,13 +1,21 @@
 """임시 로컬 셸과 OpenSSH 서버에서 이미지 소켓과 원본 탭의 수명을 검증한다."""
+import asyncio
 import base64
 import json
 import os
 import zlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
+import asyncssh
 import pytest
+from starlette.websockets import WebSocketState
 from websockets.exceptions import InvalidStatus
 
-from server.image_files import MAX_BYTES, ImageError, check_image
+from server import images
+from server.config import Project
+from server.image_files import MAX_BYTES, ImageError, check_image, check_path
+from server.session import Session
 from test_sftp import URL as FILES, loopback_ssh, rejected, remote, request, response
 from test_ws import end_shell, recv_until, send_line, ws_connect
 
@@ -27,6 +35,47 @@ def shell_source(ws):
 
 def send(ws, source, path, *reuse):
     ws.send(json.dumps({"source": source, "path": str(path), "reuse": reuse}))
+
+
+def test_only_image_socket_skips_deflate(start_server, project_dir):
+    server = start_server()
+    token = server.login()
+    file = project_dir / "Screenshot 2026-12-27 at 10.03.25\u202fAM.png"
+    file.write_bytes(PNG)
+    with ws_connect(server, "/ws/demo", token=token) as shell, ws_connect(server, URL, token=token) as ws:
+        assert "permessage-deflate" in shell.response.headers["Sec-WebSocket-Extensions"]
+        assert "Sec-WebSocket-Extensions" not in ws.response.headers
+        send(ws, shell_source(shell), file)
+        assert ws.recv(timeout=10) == PNG
+        end_shell(shell)
+
+
+def test_image_root_cannot_be_replaced_before_first_request(start_server, tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "other.png").write_bytes(PNG)
+    server = start_server(projects=[{"name": "demo", "path": str(root)}])
+    token = server.login()
+    with ws_connect(server, "/ws/demo", token=token) as shell, ws_connect(server, URL, token=token) as ws:
+        key = shell_source(shell)
+        send_line(shell, "printf 'ready-%s' local")
+        recv_until(shell, "ready-local")
+        root.rename(tmp_path / "moved")
+        root.symlink_to(outside)
+        send(ws, key, outside / "other.png")
+        assert response(ws)["code"] == "outside"
+    with ws_connect(server, "/ws/demo", token=token) as shell, ws_connect(server, URL, token=token) as ws:
+        key = shell_source(shell)
+        send(ws, key, outside / "other.png")
+        assert response(ws)["code"] == "outside"
+        # 원래 이름에 다른 디렉터리를 만든 경우에도 기존 셸의 권한을 넘기지 않는다.
+        root.unlink()
+        outside.rename(root)
+        send(ws, key, root / "other.png")
+        assert response(ws)["code"] == "outside"
+        end_shell(shell)
 
 
 def test_image_access_follows_attachment(start_server, project_dir):
@@ -79,11 +128,15 @@ def test_saved_image_root_survives_edit_and_reattach(start_server, tmp_path):
     root.mkdir()
     (root / "original.png").write_bytes(PNG)
     (tmp_path / "outside.png").write_bytes(PNG)
-    row = {"name": "원래 폴더", "method": "shell", "path": str(root)}
+    alias = tmp_path / "link"
+    alias.symlink_to(root)
+    row = {"name": "원래 폴더", "method": "shell", "path": str(alias)}
     key = c.post("/api/connections", json=row).raise_for_status().json()["id"]
     with ws_connect(server, "/ws/" + key, token=token) as shell:
         shell_source(shell)
         c.put("/api/connections/" + key, json=dict(row, path=str(tmp_path))).raise_for_status()
+        alias.unlink()
+        alias.symlink_to(tmp_path)
     with ws_connect(server, "/ws/" + key, token=token) as shell, ws_connect(server, URL, token=token) as ws:
         source = shell_source(shell)
         send(ws, source, tmp_path / "outside.png")
@@ -132,6 +185,24 @@ def test_local_image_restrictions(start_server, project_dir):
         assert ws.recv(timeout=10) == PNG
         end_shell(shell)
         rejected(ws, 4404)
+
+
+def test_image_ssh_root_cannot_follow_new_symlink(remote):
+    server, root = remote
+    other = root.parent / "outside"
+    other.mkdir()
+    (other / "other.png").write_bytes(PNG)
+    token = server.login()
+    with ws_connect(server, "/ws/demo", token=token) as shell, ws_connect(server, URL, token=token) as ws:
+        key = shell_source(shell)
+        send_line(shell, "printf 'ready-%s' ssh")
+        recv_until(shell, "ready-ssh")
+        root.rename(root.parent / "moved")
+        root.symlink_to(other)
+        for path in (other / "other.png", root / "other.png"):
+            send(ws, key, path)
+            assert response(ws)["code"] == "outside"
+        end_shell(shell)
 
 
 def test_image_via_ssh_and_file_tab(remote):
@@ -191,6 +262,83 @@ def test_image_sftp_unavailable(start_server):
             end_shell(shell)
 
 
+def test_remote_image_read_lifetime(monkeypatch):
+    """실제 SFTP 파일 읽기를 중간에 멈춰 취소 시점과 빌린 연결의 수명을 확인한다."""
+    async def exercise(root):
+        file = root / "slow.png"
+        file.write_bytes(PNG)
+        project = Project("demo", str(root), ssh="wt-probe")
+        auth = SimpleNamespace(is_authed=lambda cookies: True, same_login=lambda a, b: True)
+        hub = images.ImageHub(auth)
+        owner = SimpleNamespace(application_state=WebSocketState.CONNECTED)
+        shell = Session("demo#shell", project.path, 30, ssh=project.ssh)
+        shell.websocket, shell.alive = owner, True
+        config = str(root.parent / ".ssh" / "config")
+
+        async def connect():
+            return await asyncssh.connect(project.ssh, config=config, agent_path=None)
+
+        dedicated = []
+
+        async def open_dedicated(*_):
+            dedicated.append(await connect())
+            return dedicated[-1]
+
+        monkeypatch.setattr(images.sftp, "open_connection", open_dedicated)
+        started = asyncio.Event()
+        cancelled = asyncio.Event()
+
+        async def delayed_read(*_):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        def viewer(source, reuse):
+            msg = json.dumps({"source": source.id, "path": str(file), "reuse": reuse})
+            ws = AsyncMock()
+            ws.receive.side_effect = [{"type": "websocket.receive", "text": msg},
+                                      {"type": "websocket.disconnect"}]
+            return ws
+
+        async with await connect() as connection:
+            files = hub.attach(owner, project)
+            client = await connection.start_sftp_client()
+            files.bind_files(client, project.path)
+            for reuse in ([], [files.id]):
+                started.clear()
+                cancelled.clear()
+                source = hub.attach(owner, project, shell)
+                ws = viewer(source, reuse)
+                with monkeypatch.context() as delay:
+                    delay.setattr(asyncssh.SFTPClientFile, "read", delayed_read)
+                    task = asyncio.create_task(hub.serve(ws))
+                    await asyncio.wait_for(started.wait(), 5)
+                    await hub.detach(source)
+                    await asyncio.wait_for(asyncio.shield(task), 5)
+                assert cancelled.is_set()
+                ws.close.assert_awaited_once_with(code=4404)
+                ws.send_bytes.assert_not_awaited()
+                assert await client.realpath(project.path) == project.path
+            assert len(dedicated) == 1 and dedicated[0].is_closed()
+
+            # 파일 탭의 소켓과 SSH 연결을 유지한 채 원격 SFTP 채널만 닫는다.
+            client.exit()
+            await client.wait_closed()
+            source = hub.attach(owner, project, shell)
+            ws = viewer(source, [files.id])
+            await hub.serve(ws)
+            ws.send_bytes.assert_awaited_once_with(PNG)
+            assert len(dedicated) == 2 and dedicated[1].is_closed()
+            await hub.detach(source)
+            await hub.detach(files)
+
+    with loopback_ssh() as (root, _):
+        asyncio.run(exercise(root))
+
+
 @pytest.mark.parametrize("ext, header", [
     ("jpg", bytes.fromhex("ffd8 ffe1 0004 1234 ffc0 000b 08 0001 0001 01 011100 ffda 0008 010100003f00 ffd9")),
     ("gif", base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")),
@@ -204,3 +352,31 @@ def test_image_headers(ext, header):
         check_image("file." + ext, header[:8])
     with pytest.raises(ImageError, match="format"):
         check_image("file." + ext, b"X" + header[1:] + b"\0" * 30)
+
+
+def test_image_path_unicode_spaces_and_controls():
+    check_path("/Screenshot 2026-12-27 at 10.03.25\u202fAM.png")
+    check_path("/새\u00a0그림\u30001.png")
+    for char in ("\x00", "\n", "\x7f", "\x85", "\u2028", "\u2029", "\u202e", "\ud800"):
+        with pytest.raises(ImageError, match="invalid-path"):
+            check_path("/a" + char + "b.png")
+
+
+def test_gif_checks_all_frame_boundaries():
+    gif = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+    header, frame = gif[:19], gif[19:-1]
+    # 주석 안의 구분 기호와 지역 색상표를 프레임 헤더로 해석하지 않는다.
+    comment = b"\x21\xfe\x02,;\0"
+    local = frame[:9] + b"\x80" + gif[13:19] + frame[10:]
+    check_image("ok.gif", header + comment + local + frame + b";")
+    for bad in (
+        frame[:5] + b"\x02\0\x02\0" + frame[9:],
+        frame[:1] + b"\x01" + frame[2:],
+        frame[:3] + b"\x01" + frame[4:],
+        frame[:5] + b"\x00" + frame[6:],
+        frame[:-1], frame[:9], comment[:-1], local[:14],
+    ):
+        with pytest.raises(ImageError, match="format"):
+            check_image("bad.gif", header + frame + bad + b";")
+    with pytest.raises(ImageError, match="large"):
+        check_image("large.gif", header + frame[:5] + (5000).to_bytes(2, "little") * 2 + frame[9:] + b";")

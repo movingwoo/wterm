@@ -5,6 +5,7 @@ import os
 import posixpath
 import stat
 import struct
+import unicodedata
 
 import asyncssh
 
@@ -18,8 +19,11 @@ class ImageError(Exception):
 
 
 def check_path(path):
+    # macOS 스크린샷의 좁은 공백(U+202F) 등은 파일명의 일부다. 제어 문자,
+    # 방향 제어, 줄·문단 구분자와 잘못된 서로게이트는 여전히 거부한다.
     if (not isinstance(path, str) or not path.startswith("/") or path.startswith("//")
-            or not path.isprintable() or len(path.encode("utf-8")) > 4096
+            or any(not c.isprintable() and unicodedata.category(c) != "Zs" for c in path)
+            or len(path.encode("utf-8")) > 4096
             or any(part in ("", ".", "..") for part in path[1:].split("/"))):
         raise ImageError("invalid-path")
     if posixpath.splitext(path)[1].lower() not in EXTENSIONS:
@@ -40,14 +44,19 @@ def _check_size(size):
         raise ImageError("large")
 
 
-def read_local(root, path):
+def read_local(directory, path):
     # 각 디렉터리를 열린 fd에 상대적으로 따라간다. 검사와 open 사이에 링크로
     # 바뀌어도 바깥 파일을 열지 않으며, FIFO가 들어와도 worker가 멈추지 않는다.
+    if directory is None:
+        raise ImageError("outside")
+    root, original = directory
     _check_root(root, path)
-    parts = path[1:].split("/")
+    parts = path[len(root.rstrip("/")) + 1:].split("/")
     flags = os.O_RDONLY | os.O_NOFOLLOW
-    parent = os.open("/", flags | os.O_DIRECTORY)
+    parent = os.open(root, flags | os.O_DIRECTORY)
     try:
+        if not os.path.samestat(os.fstat(parent), original):
+            raise ImageError("outside")
         for part in parts[:-1]:
             child = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
             os.close(parent)
@@ -109,6 +118,47 @@ def _jpeg_size(data):
     raise ImageError("format")
 
 
+def _check_dimensions(width, height):
+    if not width or not height:
+        raise ImageError("format")
+    if width * height > MAX_PIXELS:
+        raise ImageError("large")
+
+
+def _gif_size(data):
+    def palette_size(flags):
+        return 3 * (2 << (flags & 7)) if flags & 0x80 else 0
+
+    width, height, flags = struct.unpack_from("<HHB", data, 6)
+    _check_dimensions(width, height)
+    pos = 13 + palette_size(flags)
+    has_frame = False
+    # 디코더에 따라 첫 프레임이 논리 화면을 확장할 수 있다. 색상표와
+    # 데이터 블록을 길이대로 건너뛰며 모든 프레임의 위치와 크기를 확인한다.
+    while pos < len(data):
+        tag = data[pos]
+        pos += 1
+        if tag == 0x3b and has_frame and pos == len(data):
+            return width, height
+        if tag == 0x21:
+            pos += 1  # 확장 블록 종류
+        elif tag == 0x2c and pos + 9 <= len(data):
+            left, top, w, h, flags = struct.unpack_from("<HHHHB", data, pos)
+            _check_dimensions(w, h)
+            if left + w > width or top + h > height:
+                raise ImageError("format")
+            pos += 9 + palette_size(flags) + 1  # 이미지 설명자, 지역 색상표, LZW 코드 크기
+            if pos >= len(data) or not data[pos]:
+                raise ImageError("format")
+            has_frame = True
+        else:
+            break
+        while pos < len(data) and data[pos]:
+            pos += 1 + data[pos]
+        pos += 1  # 길이 0인 종료 블록
+    raise ImageError("format")
+
+
 def _dimensions(ext, data):
     if (ext == ".png" and data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
             and data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82") and b"IDAT" in data):
@@ -116,9 +166,8 @@ def _dimensions(ext, data):
     if (ext in (".jpg", ".jpeg") and data.startswith(b"\xff\xd8\xff")
             and b"\xff\xda" in data and b"\xff\xd9" in data):
         return _jpeg_size(data)
-    if (ext == ".gif" and data.startswith((b"GIF87a", b"GIF89a"))
-            and data.endswith(b";") and b"," in data):
-        return struct.unpack_from("<HH", data, 6)
+    if ext == ".gif" and data.startswith((b"GIF87a", b"GIF89a")):
+        return _gif_size(data)
     if (ext == ".webp" and data.startswith(b"RIFF") and data[8:12] == b"WEBP"
             and int.from_bytes(data[4:8], "little") == len(data) - 8
             and 0 < int.from_bytes(data[16:20], "little") <= len(data) - 20):
@@ -138,8 +187,4 @@ def check_image(path, data):
     # 서버에서 파일 형식과 크기를 거른 뒤 실제 디코딩은 브라우저에서만 수행한다.
     if len(data) < 30:
         raise ImageError("format")
-    width, height = _dimensions(posixpath.splitext(path)[1].lower(), data)
-    if not width or not height:
-        raise ImageError("format")
-    if width * height > MAX_PIXELS:
-        raise ImageError("large")
+    _check_dimensions(*_dimensions(posixpath.splitext(path)[1].lower(), data))

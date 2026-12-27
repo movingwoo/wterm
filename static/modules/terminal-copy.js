@@ -120,10 +120,12 @@ export function installTerminalSelection(term, mac, openImage) {
     // 누른 곳부터 선택하도록 첫 이동에서 원래 좌표의 mousedown을 넘긴다.
     function startSelection() {
       pendingDrag.abort();
+      // 일반 셸의 Shift+클릭은 새 선택이 아니라 기존 선택을 확장한다.
+      const force = term.modes.mouseTrackingMode !== "none";
       root.dispatchEvent(new MouseEvent("mousedown", {
         bubbles: true, cancelable: true, view: window, detail: down.detail,
         clientX: down.clientX, clientY: down.clientY, button: down.button, buttons: down.buttons,
-        altKey: mac, shiftKey: !mac,
+        altKey: force && mac, shiftKey: force && !mac,
       }));
     }
     // 더블클릭과 세 번 클릭은 xterm에서 단어와 줄을 선택한다. 선택 후 우클릭도

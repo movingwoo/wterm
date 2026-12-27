@@ -402,6 +402,7 @@ async def open_connection(ws, project, auth):
 async def serve(ws: WebSocket, project, auth, images):
     """접근 검사를 마친 소켓에서만 연다. 브라우저는 목적지·계정·키를 전달하지 않는다."""
     connection = tab = None
+    source = images.attach(ws, project)
     try:
         connection = await open_connection(ws, project, auth)
         with anyio.fail_after(IO_TIMEOUT):
@@ -409,9 +410,8 @@ async def serve(ws: WebSocket, project, auth, images):
             client = await connection.start_sftp_client()
             tab = FileTab(client, project.path)
             listing = await tab.listing(tab.cwd)
-            images.client = client
-            images.root = tab.cwd
-            await ws.send_json(dict(listing, image_source=images.id))
+            source.bind_files(client, tab.cwd)
+            await ws.send_json(dict(listing, image_source=source.id))
         while True:
             with anyio.fail_after(IO_TIMEOUT if tab.handle else None):
                 frame = await ws.receive()
@@ -444,8 +444,9 @@ async def serve(ws: WebSocket, project, auth, images):
         with suppress(WebSocketDisconnect, RuntimeError, OSError):
             await ws.close(code=4411, reason=reason)
     finally:
-        images.client = None
         try:
+            # 전송 파일 정리를 기다리는 도중에도 이미지 읽기가 계속되지 않게 한다.
+            await images.detach(source)
             if tab:
                 await _cleanup(tab, project, host_key, ws, auth)
         finally:

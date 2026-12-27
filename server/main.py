@@ -19,11 +19,12 @@ import time
 from contextlib import asynccontextmanager, suppress
 from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from uvicorn.protocols.websockets.websockets_sansio_impl import WebSocketsSansIOProtocol
 
 from .audit import (
     audit as _audit,
@@ -43,6 +44,17 @@ from .updates import UpdateChecker
 BASE_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = BASE_DIR / "static"
 PID_FILE = BASE_DIR / "logs" / "wterm.pid"
+IMAGE_PATH = "/api/images/ws"
+
+
+class WTermWebSocketProtocol(WebSocketsSansIOProtocol):
+    def handle_connect(self, event):
+        # ASGI에 도달하기 전에 압축 협상이 끝난다. 이미 압축된 이미지 한 장을
+        # 이벤트 루프에서 다시 압축하지 않도록 이 경로만 확장을 제안하지 않는다.
+        if unquote(event.path.partition("?")[0]) == IMAGE_PATH:
+            self.conn.available_extensions = []
+        super().handle_connect(event)
+
 
 config = load_config()
 auth = AuthManager(config.password_hash)
@@ -373,7 +385,7 @@ async def edit_catalog(request: Request):
     return row or {"ok": True}
 
 
-@app.websocket("/api/images/ws")
+@app.websocket(IMAGE_PATH)
 async def image_ws(ws: WebSocket):
     client = _peer(ws)
     if not origin_allowed(ws):
@@ -422,11 +434,9 @@ async def sftp_ws(ws: WebSocket, project: str = ""):
         project_status.changed()
     watchdog = auth.register_socket(ws)
     _audit("sftp-open", client=client, project=project)
-    source = images.attach(ws, target)
     try:
-        await serve_sftp(ws, target, auth, source)
+        await serve_sftp(ws, target, auth, images)
     finally:
-        await images.detach(source)
         auth.unregister_socket(ws, watchdog)
         del catalog.file_tabs[project][ws]
         if not catalog.file_tabs[project]:
@@ -589,7 +599,7 @@ async def terminal_ws(
                 return
             else:
                 action = "start"
-                session = manager.start_locked(
+                session = await manager.start_locked(
                     session_key, project.path, ssh=project.ssh,
                     project_env=project.env, transport=project.transport,
                 )
@@ -912,7 +922,7 @@ def main() -> None:
         "access_log": False,
         "loop": "asyncio",
         "http": "httptools",
-        "ws": "websockets-sansio",
+        "ws": WTermWebSocketProtocol,
     }
     if config.uds:
         uds_path = Path(config.uds)

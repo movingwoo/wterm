@@ -21,7 +21,7 @@ async function check(page, touch) {
     };
   });
   await page.goto(TEST_BASE);
-  const name = "새 그림 #1.png";
+  const name = "새 그림 #1 10.03.25\u202fAM.png";
   const file = path.join(TEST_DIR, name);
   async function write(width) {
     const data = await page.evaluate(width => {
@@ -123,13 +123,20 @@ async function check(page, touch) {
   await page.mouse.up();
   assert.ok(await scroll() > before);
   await canvas.hover();
+  await viewer.locator(".image-stage").evaluate(el => {
+    el.addEventListener("wheel", () => { window.wheelReceived = true; }, {once: true});
+  });
+  await page.mouse.wheel(120, 0);
+  await page.waitForFunction(() => window.wheelReceived);
+  assert.equal(await scale.textContent(), "125%");
   await page.mouse.wheel(0, 120);
-  await page.waitForFunction(() => document.querySelector(".image-scale").textContent !== "125%");
+  await page.waitForFunction(() => document.querySelector(".image-scale").textContent === "106%");
   await button("화면 맞춤");
   const download = page.waitForEvent("download");
   await button("다운로드");
   const saved = await download;
-  assert.equal(saved.suggestedFilename().normalize("NFC"), name);
+  // Firefox는 다운로드 이름을 제안할 때 좁은 공백을 일반 공백으로 바꾼다.
+  assert.equal(saved.suggestedFilename().normalize("NFC"), BROWSER === "firefox" ? name.replace("\u202f", " ") : name);
   assert.deepEqual(fs.readFileSync(await saved.path()), fs.readFileSync(file));
   await write(1200);
   await button("새로고침");

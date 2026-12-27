@@ -47,6 +47,7 @@ function installZoom(stage, canvas, controls) {
   controls.append(smaller, actual, larger, match);
 
   stage.onwheel = event => {
+    if (event.deltaY === 0) return;
     event.preventDefault();
     const box = stage.getBoundingClientRect();
     resize(zoom * (event.deltaY > 0 ? 0.85 : 1 / 0.85), event.clientX - box.left, event.clientY - box.top);
