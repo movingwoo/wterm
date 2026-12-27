@@ -874,6 +874,9 @@ body.split .pane-head { display: flex; }
   padding: 4px;
   visibility: hidden;
 }
+/* Fit은 부모의 계산된 너비와 높이를 읽는다. 여백까지 포함하면 마지막 행이
+   잘리거나 마지막 열이 xterm의 스크롤바와 겹친다. */
+.term-host:not(.sftp) { box-sizing: content-box; }
 .term-host.active { visibility: visible; }
 
 /* SFTP 파일 탭도 같은 창에서 이동·분할하지만 터미널 입력 대상은 아니다. */

@@ -3,6 +3,9 @@
 const THEMES = [["system", "시스템"], ["light", "라이트"], ["dark", "다크"]];
 const TERM_COLORS = [
   ["background", "bg"], ["foreground", "fg"], ["cursor", "cursor"],
+  // Search 0.16의 현재 결과는 선택 영역 아래에 그려진다. 검색창이 포커스를
+  // 가져간 동안에도 선택 배경과 현재 결과에 같은 테마 색을 적용한다.
+  ["selectionBackground", "search-active"], ["selectionInactiveBackground", "search-active"],
   ["black", "black"], ["red", "red"], ["green", "green"],
   ["yellow", "yellow"], ["blue", "blue"], ["magenta", "magenta"],
   ["cyan", "cyan"], ["white", "white"],
