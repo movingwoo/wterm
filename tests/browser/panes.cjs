@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH, SHOTS } = process.env;
 
-async function check(page) {
+async function login(page) {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
   page.setDefaultTimeout(7000);
@@ -28,6 +28,11 @@ async function check(page) {
   await page.goto(TEST_BASE);
   await page.locator("#login-password").fill(TEST_PWD);
   await page.keyboard.press("Enter");
+  return errors;
+}
+
+async function check(page) {
+  const errors = await login(page);
   const shot = name => SHOTS && page.screenshot({path: path.join(SHOTS, name + "-" + BROWSER + ".png")});
   const all = page.locator(".pane");
   const files = page.locator(".tab:has(.tab-agent.sftp)");
@@ -293,12 +298,24 @@ async function check(page) {
   if (BROWSER === "chromium") {
     await page.setViewportSize({width: 1200, height: 760});
     await move(ssh, local, "bottom");
+    await move(files, local, "right");
+    await pane(ssh).locator(".pane-split-btn").click();
+    await guide(ssh, "left").click();
+    await ssh.locator(".tab-name").click();
+    assert.equal(await all.count(), 4);
     await files.locator(".tab-move").click();
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setTouchEmulationEnabled", {enabled: true});
     await page.waitForFunction(() => matchMedia("(pointer: coarse)").matches &&
-      document.querySelectorAll(".pane").length === 1);
-    assert.equal(await page.locator(".pane-guide, .pane-split-btn:visible, .tab-move:visible").count(), 0);
+      document.querySelectorAll(".pane").length === 2);
+    assert.equal(await page.locator(".pane-guide, .pane-split-btn:visible").count(), 0);
+    assert.equal(await page.locator(".pane-group.rows > .pane").count(), 2);
+    assert.equal(await pane(local).locator(".tab").count(), 2);
+    assert.equal(await pane(ssh).locator(".tab").count(), 1);
+    assert.equal(new URL(page.url()).hash, "#demo/shell");
+    await cdp.send("Emulation.setTouchEmulationEnabled", {enabled: false});
+    await pane(ssh).locator(".pane-split-btn").waitFor();
+    assert.equal(await all.count(), 2);
     await cdp.detach();
   }
   assert.deepEqual(await page.evaluate(() => sockets.slice(0, 2).map(s => Math.min(...s.sizes.map(size => size.cols)) > 2)),
@@ -311,10 +328,147 @@ async function check(page) {
   console.log("closing last tab, narrow collapse, exact 900px threshold OK");
 }
 
+async function checkTablet(page) {
+  const errors = await login(page);
+  const panes = page.locator(".pane");
+  const local = page.locator(".tab").filter({hasText: "local"});
+  const files = page.locator(".tab:has(.tab-agent.sftp)");
+  const pane = tab => panes.filter({has: tab});
+  const keyBar = page.locator("#key-bar");
+  const drawer = page.locator("#sidebar-toggle");
+  const split = page.locator(".pane-split-btn:visible");
+  const direction = side => page.locator('.dock-pad [data-direction="' + side + '"]');
+  const shot = name => SHOTS && page.screenshot({
+    path: path.join(SHOTS, name + "-" + BROWSER + ".png"), animations: "disabled",
+  });
+  const open = async name => {
+    await page.locator(".project").filter({hasText: name}).locator(".shell-row button").first().tap();
+    const target = pane(page.locator(".tab").filter({hasText: name}));
+    await target.locator(".term-host.active .xterm-rows").filter({hasText: /[$%#] /}).waitFor();
+    assert.equal(await drawer.getAttribute("aria-expanded"), "false");
+  };
+  async function swipe(x, y, dx, dy) {
+    const cdp = await page.context().newCDPSession(page);
+    for (let i = 0; i <= 6; i++) {
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: i ? "touchMove" : "touchStart", touchPoints: [{x: x + dx * i / 6, y: y + dy * i / 6}],
+      });
+    }
+    await cdp.send("Input.dispatchTouchEvent", {type: "touchEnd", touchPoints: []});
+    await cdp.detach();
+  }
+  async function resize(vertical) {
+    const bar = page.locator(".splitter");
+    const box = await bar.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    assert.ok((vertical ? box.width : box.height) >= 24);
+    const dx = vertical ? 70 : 0, dy = vertical ? 0 : 70;
+    if (BROWSER === "chromium") {
+      await swipe(x, y, dx, dy);
+    } else {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + dx, y + dy, {steps: 6});
+      await page.mouse.up();
+    }
+    const after = await bar.boundingBox();
+    assert.ok(Math.abs(after.x - box.x - dx) < 3 && Math.abs(after.y - box.y - dy) < 3);
+  }
+
+  assert.ok(await page.evaluate(() => matchMedia("(pointer: coarse)").matches));
+  await open("local");
+  await split.tap();
+  await page.locator(".pane-guide").tap({position: {x: 60, y: 70}});
+  assert.equal(await page.locator(".pane-guide").count(), 0);
+  await split.tap();
+  assert.equal(await page.locator(".dock-pad button").count(), 4);
+  await direction("right").tap();
+  await page.locator(".pane.empty.focused").waitFor();
+  assert.equal(await split.count(), 0);
+  assert.ok(await keyBar.isHidden());
+  assert.equal(await page.evaluate(() => sockets.length), 1);
+  await drawer.tap();
+  await open("demo");
+  await keyBar.waitFor();
+  await resize(true);
+  await shot("tablet-shells");
+  const ctrl = keyBar.getByText("Ctrl", {exact: true});
+  await page.locator(".pane.focused .xterm-helper-textarea").evaluate(field => {
+    field.focus();
+    window.lostFocus = false;
+    field.addEventListener("blur", () => { window.lostFocus = true; }, {once: true});
+  });
+  await ctrl.tap();
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.evaluate(() => lostFocus), false);
+  await local.locator(".tab-name").tap();
+  assert.equal(await ctrl.getAttribute("aria-pressed"), "false");
+  const inputs = () => page.evaluate(() => sockets.map(s => s.inputs || 0));
+  const before = await inputs();
+  await keyBar.getByText("^C").tap();
+  assert.deepEqual(await inputs(), [before[0] + 1, before[1]]);
+  fs.writeFileSync(path.join(TEST_DIR, "1.txt"), "");
+  await drawer.tap();
+  await page.locator(".open-files").tap();
+  await page.locator(".sftp-list").getByText("새 폴더").waitFor();
+  assert.ok(await keyBar.isHidden());
+  await files.locator(".tab-move").tap();
+  assert.deepEqual(await page.locator(".dock-pad button").evaluateAll(els => els.map(el => el.dataset.direction)),
+    ["center"]);
+  await direction("center").tap();
+  assert.equal(await pane(local).locator(".tab").count(), 1);
+  assert.equal(await pane(files).locator(".tab").count(), 2);
+  await shot("tablet-files");
+  if (BROWSER === "chromium") {
+    // 탭 줄을 손가락으로 밀 때는 이동 가이드가 열리지 않아야 한다.
+    const strip = pane(files).locator(".tab-bar");
+    const left = await strip.evaluate(el => el.scrollLeft);
+    const name = await files.locator(".tab-name").boundingBox();
+    await swipe(name.x + 4, name.y + 6, 80, 0);
+    assert.ok(await strip.evaluate(el => el.scrollLeft) < left);
+    assert.equal(await page.locator(".pane-guide").count(), 0);
+  }
+  await pane(local).locator(".xterm-screen").tap();
+  await keyBar.waitFor();
+  assert.equal(new URL(page.url()).hash, "#local/shell");
+  await files.locator(".tab-name").tap();
+  assert.ok(await keyBar.isHidden());
+  await pane(files).locator(".pane-merge-btn").tap();
+  assert.equal(await panes.count(), 1);
+  await files.locator(".tab-move").tap();
+  await direction("bottom").tap();
+  assert.ok((await pane(files).boundingBox()).y > (await pane(local).boundingBox()).y);
+  // 키 바가 사라지면서 아래 창이 밀려도 터치한 파일이 선택돼야 한다.
+  await local.locator(".tab-name").tap();
+  await keyBar.waitFor();
+  await page.locator(".sftp-name").filter({hasText: "1.txt"}).tap();
+  assert.ok(await page.getByRole("checkbox", {name: "1.txt 선택"}).isChecked());
+  assert.ok(await keyBar.isHidden());
+  await resize(false);
+  await shot("tablet-rows");
+  await files.locator(".tab-move").tap();
+  await direction("center").waitFor();
+  await page.setViewportSize({width: 899, height: 1024});
+  await page.waitForFunction(() => document.querySelectorAll(".pane").length === 1);
+  assert.equal(await page.locator(".pane-guide, .tab-move:visible, .pane-split-btn:visible").count(), 0);
+  assert.equal(new URL(page.url()).hash, "#demo/sftp");
+  await page.setViewportSize({width: 1024, height: 768});
+  await split.waitFor();
+  assert.equal(await panes.count(), 1);
+  assert.deepEqual(await page.evaluate(() => sockets.map(s => s.readyState)), [1, 1, 1]);
+  assert.deepEqual(errors, []);
+  for (const name of ["local", "demo"]) {
+    const result = await page.request.post(TEST_BASE + "/api/session/end?project=" + name, {headers: {Origin: TEST_BASE}});
+    assert.equal(result.status(), 200);
+  }
+  console.log("tablet split, touch buttons, resize, key routing, file tab and rotation OK");
+}
+
 (async () => {
   const browser = await require("playwright")[BROWSER].launch({executablePath: BROWSER_PATH});
   try {
     await check(await browser.newPage({viewport: {width: 1440, height: 900}, colorScheme: "dark"}));
+    await checkTablet(await browser.newPage({viewport: {width: 900, height: 768}, hasTouch: true}));
   } finally {
     await browser.close();
   }

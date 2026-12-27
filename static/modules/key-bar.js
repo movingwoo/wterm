@@ -90,7 +90,8 @@ export function createKeyBar({
     button.textContent = label;
     button.title = title;
     // 포커스 이동을 막아 소프트 키보드가 접히지 않게 한다. click은 그대로 온다.
-    button.addEventListener("pointerdown", (event) => event.preventDefault());
+    // WebKit은 터치 pointerdown을 취소하면 click도 생략하므로 mousedown만 막는다.
+    button.addEventListener("mousedown", (event) => event.preventDefault());
     return button;
   }
 

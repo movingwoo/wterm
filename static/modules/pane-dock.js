@@ -1,10 +1,10 @@
-import { MAX_PANES, initialRatio } from "./pane-layout.js";
+import { initialRatio } from "./pane-layout.js";
 
 const directions = { top: "위", left: "왼쪽", center: "합류", right: "오른쪽", bottom: "아래" };
 
 /* 이동 버튼과 탭 드래그는 같은 버튼을 대상으로 삼는다. 결정하기 전까지는
  * 미리보기만 바꾼다. PTY 크기, 탭 소속과 소켓은 그대로 둔다. */
-export function createPaneDock({ root, panes, enabled, place }) {
+export function createPaneDock({ root, panes, enabled, canSplit, place }) {
   let pending = null;
   let showing = false;
 
@@ -44,7 +44,7 @@ export function createPaneDock({ root, panes, enabled, place }) {
       if (!tab && pane !== source) continue;
       const join = tab && pane !== source;
       // 자기 창의 유일한 탭을 나누면 도로 빈 창이 접혀 제자리로 돌아온다.
-      const split = panes.length < MAX_PANES && (!tab || join || source.tabs.length > 1);
+      const split = canSplit() && (!tab || join || source.tabs.length > 1);
       if (!join && !split) continue;
       const overlay = document.createElement("div");
       overlay.className = "pane-guide";

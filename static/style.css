@@ -1447,9 +1447,6 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
      접속 방식 태그는 남긴다 — 같은 프로젝트의 SSH와 SFTP 탭을 구분하는
      유일한 표시라, 이름을 줄이는 편이 낫다. */
   .tab { max-width: 150px; padding-left: 7px; gap: 5px; }
-  /* 좁은 화면에서는 분할 자체가 없다(app.js의 wideEnough). 검색은 물리 단축키가
-     없는 폰에서도 열 수 있어야 하므로 검색 버튼은 남기고 분할만 감춘다. */
-  .pane-split-btn { display: none; }
 
   #login-form {
     width: min(280px, calc(100vw - 32px));
@@ -1459,6 +1456,44 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
       env(safe-area-inset-bottom)
       env(safe-area-inset-left);
   }
+}
+
+/* 좁은 화면에서는 분할 자체가 없다(app.js의 wideEnough). 검색은 물리 단축키가
+   없는 폰에서도 열 수 있어야 하므로 검색 버튼은 남기고 분할만 감춘다.
+   터치로 나눌 수 있는 폭에서는 탭 줄을 계속 손가락으로 스크롤한다.
+   창 이동은 버튼으로 하고, 경계만 드래그로 조절한다. */
+@media (pointer: coarse) and (min-width: 900px) {
+  .pane-group, .pane-guide { --gap: 24px; }
+  .pane-group > .splitter {
+    display: grid;
+    place-items: center;
+    background: var(--bg-sunken);
+  }
+  .splitter::before {
+    content: "";
+    width: 5px;
+    height: 48px;
+    border-radius: 4px;
+    background: var(--text-dim);
+  }
+  .rows > .splitter::before { width: 48px; height: 5px; }
+  .splitter:active::before, .splitter:focus-visible::before { background: var(--accent); }
+
+  .pane-head { border-bottom-width: 2px; }
+  /* 파일 창은 합치기만 남는다. 탭 하나와 실제 버튼이 들어가면 한 줄에 둔다. */
+  body.split .pane-head { flex-flow: row wrap; }
+  body.split .tab-bar { flex: 1 1 216px; }
+  body.split .pane-actions { margin-left: auto; }
+  .tab-bar { padding: 4px 4px 0; }
+  .tab { max-width: min(252px, 100%); padding-block: 3px; touch-action: manipulation; }
+  .pane-btn, .tab-move, .tab-close {
+    min-width: 44px;
+    min-height: 44px;
+    touch-action: manipulation;
+  }
+  .dock-pad { width: min(240px, 98%); height: min(168px, 98%); }
+  .dock-pad:has(:only-child) { height: 60px; }
+  .pane.empty .pane-search-btn, #panes:has(.pane.empty.focused) + #key-bar { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

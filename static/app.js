@@ -67,9 +67,12 @@ import { createPaneDock } from "./modules/pane-dock.js";
   let focusedPane = null;
   let maximizedPane = null;
   const wideEnough = window.matchMedia("(min-width: 900px)");
-  const desktop = () => wideEnough.matches && !mobileLayout.matches;
+  // 넓은 터치 화면은 서랍과 키 바를 유지하면서 두 창까지 나눈다.
+  const paneLimit = () => !wideEnough.matches ? 1 : mobileLayout.matches ? 2 : MAX_PANES;
+  const canSplit = () => panes.length < paneLimit();
+  const canPlace = () => wideEnough.matches && !maximizedPane;
   const dock = createPaneDock({
-    root: panesEl, panes, enabled: () => desktop() && !maximizedPane, place: placeTab,
+    root: panesEl, panes, enabled: canPlace, canSplit, place: placeTab,
   });
   let lastProjects = [];
   let catalog = { servers: [], connections: [] };
@@ -508,6 +511,15 @@ import { createPaneDock } from "./modules/pane-dock.js";
       (!maximizedPane || maximizedPane === tab.pane);
   }
 
+  // 상하 분할에서 터치가 시작되자마자 키 바를 숨기면 클릭 전에 아래 창이
+  // 밀려 다른 파일이 선택된다. 클릭 없는 스와이프 뒤에는 다음 입력이 이 상태를 푼다.
+  let awaitingTap = false;
+  for (const type of ["pointerdown", "pointercancel", "click", "keydown"]) {
+    document.addEventListener(type, e => {
+      awaitingTap = e.type === "pointerdown" && e.pointerType === "touch" && panesEl.contains(e.target);
+    }, true);
+  }
+
   function createPane() {
     const paneId = nextPaneId++;
     const el = document.createElement("section");
@@ -557,7 +569,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     mergeEl.className = "pane-btn pane-merge-btn";
     mergeEl.textContent = "합치기";
     mergeEl.title = "모든 탭을 한 창으로 모읍니다";
-    mergeEl.addEventListener("click", mergePanes);
+    mergeEl.addEventListener("click", () => mergePanes());
     actionsEl.append(copyBtnEl, searchBtnEl, splitEl, mergeEl);
 
     const stackEl = document.createElement("div");
@@ -637,14 +649,19 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 원인을 짐작할 단서도 없다. 탭 줄의 버튼까지 뺏지 않도록 대상이 터미널 더미
     // 안일 때만 옮긴다. 터치는 제외한다 — 스크롤하려고 짚은 손가락에 소프트
     // 키보드가 올라온다.
-    el.addEventListener("pointerdown", (e) => {
-      if (dock.showing || e.target === mergeEl || e.target.closest(".tab")) return;
+    function onPanePress(e) {
+      if (awaitingTap || dock.showing || e.target === mergeEl || e.target.closest(".tab")) return;
       focusPane(pane);
-      if (e.pointerType === "touch") return;
+      if (e.type === "click") return;
       if (stackEl.contains(e.target) && !searchEl.contains(e.target)) pane.activeTab?.term?.focus();
-    }, true);
+    }
+    el.addEventListener("pointerdown", onPanePress, true);
+    el.addEventListener("click", onPanePress, true);
     // 키보드로 다른 창의 검색창이나 파일 탭에 들어갈 때도 단축키 대상을 맞춘다.
-    stackEl.addEventListener("focusin", () => focusPane(pane));
+    // 터치 직후 브라우저가 보내는 mousedown의 focusin도 클릭보다 먼저 온다.
+    stackEl.addEventListener("focusin", () => {
+      if (!awaitingTap) focusPane(pane);
+    });
 
     panes.push(pane);
     if (stackResizeObserver) stackResizeObserver.observe(stackEl);
@@ -676,11 +693,11 @@ import { createPaneDock } from "./modules/pane-dock.js";
   }
 
   function placeTab(target, direction, tab) {
-    if (!desktop() || maximizedPane || !panes.includes(target)) return;
+    if (!canPlace() || !panes.includes(target)) return;
     const from = tab?.pane;
     let destination = target;
     if (direction !== "center") {
-      if (panes.length >= MAX_PANES || (from === target && from.tabs.length === 1)) return;
+      if (!canSplit() || (from === target && from.tabs.length === 1)) return;
       destination = createPane();
       splitPane(target, destination, direction, scheduleFit);
     }
@@ -698,23 +715,38 @@ import { createPaneDock } from "./modules/pane-dock.js";
   }
 
   // 창을 없애고 그 안의 탭을 남는 창으로 옮긴다. 마지막 창은 없애지 않는다.
-  function mergePanes() {
-    dock.cancel();
-    if (panes.length === 1) return;
-    const keep = activeTab() ? focusedPane : panes.find(pane => pane.activeTab) || focusedPane;
-    for (const pane of panes.slice()) {
+  function mergeGroup(group) {
+    if (group.classList.contains("pane")) return;
+    const members = panes.filter(pane => group.contains(pane.el));
+    const focused = members.includes(focusedPane);
+    const keep = focused && activeTab() ? focusedPane : members.find(pane => pane.activeTab) || members[0];
+    for (const pane of members) {
       if (pane === keep) continue;
       for (const tab of pane.tabs.slice()) moveTabToPane(tab, keep);
       releasePane(pane);
     }
-    panesEl.replaceChildren(keep.el);
+    group.replaceWith(keep.el);
+    if (focused) focusedPane = keep;
+  }
+
+  function mergePanes(limit = 1) {
+    dock.cancel();
+    if (panes.length <= limit) return;
+    const root = panesEl.firstElementChild;
+    if (limit === 2) {
+      // 터치 모드로 전환할 때 최상위 경계와 비율을 살리고 양쪽을 각각 합친다.
+      mergeGroup(root.firstElementChild);
+      mergeGroup(root.lastElementChild);
+    } else {
+      mergeGroup(root);
+    }
     layoutPanes();
-    if (keep.activeTab) activateTab(keep.activeTab);
-    else focusPane(keep);
+    const tab = activeTab();
+    if (tab) activateTab(tab);
   }
 
   function toggleMaximize(pane) {
-    if (panes.length < 2 || !desktop()) return;
+    if (panes.length < 2 || !wideEnough.matches) return;
     maximizedPane = maximizedPane ? null : pane;
     layoutPanes();
     // 바로 다음 키 입력보다 먼저 새 PTY 크기를 보낸다.
@@ -737,7 +769,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       pane.splitEl.title = zoom ? "원래 창 배치로 돌아갑니다" : "빈 창을 만들 방향을 선택합니다";
       // 나눌 수 없는 폭에서는 버튼 자체를 감춘다. 눌러도 되지 않는 버튼을
       // 남겨두면 그게 고장으로 보인다.
-      pane.splitEl.hidden = !desktop() || (!zoom && panes.length >= MAX_PANES);
+      pane.splitEl.hidden = !zoom && !canSplit();
       pane.mergeEl.hidden = panes.length < 2;
     }
     paintPanes();
@@ -748,7 +780,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
   // 창을 줄여 분할 폭 아래로 내려가면 조용히 합친다 — 사용자가 고칠 수 있는
   // 상태가 아니므로 오류로 남겨두면 안 된다.
   function applyWidthLimit() {
-    if (!desktop() && panes.length > 1) mergePanes();
+    const limit = paneLimit();
+    if (panes.length > limit) mergePanes(limit);
     else layoutPanes();
   }
 
@@ -796,7 +829,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
         t.el.setAttribute("aria-selected", String(on));
         t.el.tabIndex = on ? 0 : -1;
         t.hostEl.classList.toggle("active", on);
-        t.moveEl.hidden = !desktop() || !!maximizedPane || (panes.length === 1 && pane.tabs.length === 1);
+        t.moveEl.hidden = !canPlace() || (panes.length === 1 && pane.tabs.length === 1);
         t.moveEl.setAttribute("aria-label", label(t) + " 탭 이동");
         // 창을 복원하거나 앞 탭을 옮기면 다른 창도 새로 보일 수 있다.
         if (isVisible(t) && !document.hidden) {

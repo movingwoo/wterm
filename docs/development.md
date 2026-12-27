@@ -153,6 +153,8 @@ CI에서 받은 파일을 검사하려면 생성 명령을 건너뛰고 `WTERM_R
 Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하려면
 해당 엔진을 실행할 때 `BROWSER_PATH`에 경로를 지정하세요.
 [화면 분할 검사](../tests/browser/panes.cjs)는 파일 전송 중 탭을 옮기고 원격 파일과 원본을 비교합니다.
+태블릿에서는 두 창 제한, 키 바 입력 대상, 화면 회전과 연결 유지를 확인합니다.
+경계선은 Chromium에서 터치 입력으로, WebKit과 Firefox에서 마우스로 끕니다.
 [스크롤백 검사](../tests/browser/scrollback.cjs)는 터치 이동 후 버퍼 위치와 검색 결과의 실제 배경색을 확인합니다.
 스와이프는 Chromium에서 브라우저 입력으로, WebKit과 Firefox에서는 합성 DOM 이벤트로 재현합니다.
 
