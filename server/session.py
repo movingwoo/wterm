@@ -811,21 +811,22 @@ class SessionManager:
             self._state_changed()
         return session
 
-    async def end(self, project_name: str, *, session_id: str | None = None) -> bool:
-        """라이브 세션을 즉시 종료한다. 끝낼 것이 있었으면 True.
+    async def end(self, project_name: str, *, session_id: str | None = None) -> str | None:
+        """라이브 세션을 즉시 종료한다. 실제 종료한 셸의 UUID를 반환하고 없으면 None을 반환한다.
 
+        숫자로 요청해도 감사 기록에는 잠금 안에서 확인한 셸의 UUID를 쓴다.
         유예 타이머를 먼저 끊는다 — 소켓이 이미 떨어진 세션이면 그쪽도 곧
         terminate를 부르고, 둘이 겹치면 죽은 pid를 두 번 거두게 된다.
         """
         async with self.transition(project_name):
             session = self.get_live(project_name, session_id=session_id)
             if session is None:
-                return False
+                return None
             session.cancel_grace()
             await session.end_now()
             if self.sessions.get(project_name) is session:
                 del self.sessions[project_name]
-            return True
+            return session.session_id
 
     async def _expire_grace(self, project_name: str, session: Session) -> None:
         """grace 만료와 재접속/종료/기동를 같은 키 lock에서 선형화한다."""

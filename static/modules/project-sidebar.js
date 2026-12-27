@@ -93,7 +93,7 @@ export function createProjectSidebar({
         : row.shells || [];
       const active = tabs.includes(focused);
       const pending = agent === "shell" && tabs.some(t => t.ws && (t.session.id === "new" || t.session.id === 1));
-      const connected = t => t.session.id !== "new" && t.statusCls !== "disconnected";
+      const connected = t => !t.ended && t.session.id !== "new" && t.statusCls !== "disconnected";
       const preferred = active && connected(focused) ? focused : tabs.find(connected);
       const current = preferred?.session ?? sessions[0];
       const tab = byId.get(current?.id ?? 1);

@@ -15,6 +15,7 @@ from websockets.exceptions import ConnectionClosed
 from conftest import REPO_ROOT, _COPY_IGNORE
 from server.config import Config, SSHOptions
 from server.connections import Catalog, CatalogError
+from test_hardening import audit_log
 from test_sftp import loopback_ssh, rejected, response
 from test_ws import end_shell, race_two_connections, recv_until, send_line, status_message, ws_connect
 
@@ -243,6 +244,29 @@ def test_saved_shell_sessions_have_independent_state_and_settings(start_server, 
         with ws_connect(server, url + "?session=2", token=token) as stale:
             rejected(stale, 4404)
         c.delete(path).raise_for_status()
+
+
+def test_numeric_end_audits_the_same_shell_id_as_open_and_close(start_server):
+    server = start_server()
+    c = client(server)
+    token = c.cookies["wterm_token"]
+    key = c.post("/api/connections", json={"name": "작업", "method": "shell"}).json()["id"]
+    url = "/ws/" + key
+    end = "/api/session/end?project=" + key
+    with ws_connect(server, url, token=token) as primary, \
+            ws_connect(server, url + "?session=new", token=token) as extra:
+        first = response(primary)["shell"]["id"]
+        second = response(extra)["shell"]["id"]
+        assert c.post(end + "&session=2").json() == {"ok": True, "ended": True}
+        assert_shell_closed(extra, 4409)
+        assert c.post(end).json() == {"ok": True, "ended": True}
+        assert_shell_closed(primary, 4409)
+    server.stop()
+    lines = audit_log(server).splitlines()
+    for event in ("ws-open", "ws-close", "session-end"):
+        entries = [line for line in lines if f" {event} " in line and f"project={key} " in line]
+        expected = [first, second] if event == "ws-open" else [second, first]
+        assert [line.split("session=")[1].split()[0] for line in entries] == expected
 
 
 def test_concurrent_new_tabs_get_distinct_sessions(start_server):

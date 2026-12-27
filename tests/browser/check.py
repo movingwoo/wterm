@@ -80,6 +80,8 @@ def test_browser(suite, start_server, repo_copy):
         cfg["projects"].append({"name": "local", "path": str(data)})
         if suite == "panes":
             cfg["projects"].append({"name": "logs", "path": str(data)})
+        if suite == "session-sync":
+            cfg["idle_seconds"] = 5
         server = start_server(**cfg)
 
         def run_browser(fingerprint=""):

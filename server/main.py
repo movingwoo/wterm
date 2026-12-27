@@ -454,9 +454,13 @@ async def end_session(request: Request, project: str, agent: str = "shell"):
         return JSONResponse({"ok": False}, status_code=400)
     # 이미 없는 세션이어도 200이다. 종료 버튼을 누른 사람이 원한 상태가 곧
     # 그것이고, 라이브 여부는 클라이언트가 받은 직전 스냅샷과 어긋날 수 있다.
-    ended = number is not None and await manager.end(shell_key(project, number), session_id=session_id)
+    saved = project in catalog.connections
+    ended_id = None
+    if number is not None:
+        ended_id = await manager.end(shell_key(project, number), session_id=session_id)
+    ended = ended_id is not None
     _audit("session-end", client=client, project=project, agent=agent,
-           session=session_id or number, ended=ended)
+           session=ended_id if saved and ended else session_id or number, ended=ended)
     return JSONResponse({"ok": True, "ended": ended})
 
 

@@ -949,7 +949,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
       ws: null,
       reconnectTimer: null,
       reconnectAttempts: 0,
-      intentionalClose: false,
+      ended: false,
       statusCls: "disconnected",
       statusText: "연결 안 됨",
       unread: false,
@@ -1013,7 +1013,6 @@ import { createPaneDock } from "./modules/pane-dock.js";
     if (pane === null) return;
     dock.cancel();
     const index = pane.tabs.indexOf(tab);
-    tab.intentionalClose = true;
     clearTimeout(tab.reconnectTimer);
     if (tab.ws) tab.ws.close();
     tab.ws = null;
@@ -1148,6 +1147,20 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
   // ── 연결 ───────────────────────────────────────────────────────────
 
+  function removeEndedShell(row, id) {
+    // 터미널과 목록은 별도 소켓이다. 종료가 확인된 UUID는 이전 목록에서도
+    // 지워야 탭을 닫은 뒤 연결 이름을 눌러도 이미 끝난 셸을 찾지 않는다.
+    if (!row?.shells?.some(shell => shell.id === id)) return;
+    row.shells = row.shells.filter(shell => shell.id !== id);
+    row.live = row.shells.length > 0;
+    if (!row.live) delete row.settings_pending;
+  }
+
+  function markShellEnded(tab) {
+    tab.ended = true;
+    removeEndedShell(saved(tab.name), tab.session.id);
+  }
+
   function connect(tab, existingOnly = false) {
     clearTimeout(tab.reconnectTimer);
 
@@ -1163,7 +1176,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     const sock = new WebSocket(url);
     sock.binaryType = "arraybuffer";
     tab.ws = sock;
-    tab.intentionalClose = false;
+    tab.ended = false;
     renderProjects();
 
     sock.onopen = () => {
@@ -1180,6 +1193,10 @@ import { createPaneDock } from "./modules/pane-dock.js";
         const msg = JSON.parse(ev.data);
         if (msg.type === "status") {
           if (msg.shell) {
+            // 목록 동기화가 끊기면 기본 셸을 다시 연 뒤에야 같은 UUID임을 알 수 있다.
+            // 방금 붙은 소켓과 replay를 유지하고 이전 탭의 재연결 타이머까지 정리한다.
+            const previous = findTab(tab.name, tab.agent, msg.shell.id);
+            if (previous && previous !== tab) closeTab(previous, { refresh: false });
             tab.session = msg.shell;
             labelTab(tab);
             paintPanes();
@@ -1189,7 +1206,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
           tab.term.write(`\r\n${noticeSgr("info")}[W-Term] ${msg.message}\x1b[0m\r\n`);
         } else if (msg.type === "exit") {
           tab.failed = msg.code === 255 && !!saved(tab.name)?.server_id;
-          tab.intentionalClose = true;
+          markShellEnded(tab);
+          renderProjects();
           tab.term.write(
             `\r\n${noticeSgr("alert")}[W-Term] 세션이 종료되었습니다 (exit=${msg.code}).\x1b[0m\r\n`
           );
@@ -1209,13 +1227,11 @@ import { createPaneDock } from "./modules/pane-dock.js";
       if (tab.ws !== sock) return; // 이미 다른 연결로 교체됨
       tab.ime?.clear();
       tab.ws = null;
+      if (ev.code === 4408 || ev.code === 4409 || ev.code === 4404) markShellEnded(tab);
       // 오리진 거절(4403)은 여기로 오지 않는다. 서버가 accept 전에 닫아 핸드셰이크가
       // HTTP 403으로 끝나고, 브라우저는 그것을 1006으로만 알려준다. 아래 재연결
       // 경로를 타고 "재연결 실패"로 끝나며, 원인은 서버 로그에 남는다.
-      if (
-        tab.intentionalClose || ev.code === 4000 || ev.code === 4401 ||
-        ev.code === 4404 || ev.code === 4400 || ev.code === 4408 || ev.code === 4409
-      ) {
+      if (tab.ended || ev.code === 4000 || ev.code === 4401 || ev.code === 4400) {
         tab.failed ||= [4404, 4400].includes(ev.code);
         setTabStatus(tab, "disconnected", tab.failed ? label(tab) + " 접속 실패" : "연결 종료");
         labelTab(tab);
@@ -1260,6 +1276,8 @@ import { createPaneDock } from "./modules/pane-dock.js";
     const previous = session.id !== "new" && findTab(name, agent, session.id);
     const tab = previous || createTab(name, agent, session, focusedPane);
     activateTab(tab);
+    // 종료한 UUID를 다시 선택해도 남겨 둔 출력을 초기화하지 않는다.
+    if (tab.ended && session.id !== 1) return tab;
     if (tab.term && !tab.ws && tab.statusCls !== "connecting") connect(tab, existingOnly);
     return tab;
   }
@@ -1274,8 +1292,11 @@ import { createPaneDock } from "./modules/pane-dock.js";
     catalog = { servers, connections };
     for (const tab of allTabs()) {
       const row = saved(tab.name);
-      if (row && agentFor(row) === tab.agent) labelTab(tab);
-      else if (previous.connections.some(item => item.id === tab.name)) closeTab(tab, { refresh: false });
+      if (row && agentFor(row) === tab.agent) {
+        // 다른 소켓에서 종료 알림보다 늦게 도착한 스냅샷에도 같은 판정을 적용한다.
+        if (tab.ended) removeEndedShell(row, tab.session.id);
+        labelTab(tab);
+      } else if (previous.connections.some(item => item.id === tab.name)) closeTab(tab, { refresh: false });
     }
     paintPanes();
     projectSidebar.syncStatus();
