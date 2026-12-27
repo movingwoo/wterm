@@ -11,8 +11,7 @@ const MULTI_CLICK_MS = 500;
 
 // xterm 6의 스크롤백은 브라우저의 기본 스크롤 영역이 아니다. 한 손가락으로
 // 세로로 밀 때만 이동 거리를 행으로 바꾸고 탭과 두 손가락 제스처는 그대로 둔다.
-function installTouchScroll(term, signal) {
-  const screen = term.element.querySelector(".xterm-screen");
+function installTouchScroll(term, screen, signal) {
   const canScroll = () => term.buffer.active.type === "normal" && term.buffer.active.baseY > 0 &&
     term.modes.mouseTrackingMode === "none";
   let swipe;
@@ -52,6 +51,7 @@ function installTouchScroll(term, signal) {
  * 클릭은 프로그램에 전달하고 드래그는 xterm의 기본 선택기로 처리한다. */
 export function installTerminalSelection(term, mac) {
   const root = term.element;
+  const screen = root.querySelector(".xterm-screen");
   const events = new AbortController();
   const capture = { capture: true, signal: events.signal };
   let pendingDrag;
@@ -75,18 +75,27 @@ export function installTerminalSelection(term, mac) {
 
   function sendClick() {
     if (!pendingClick) return;
-    const { down, up } = pendingClick;
+    const { down, up, origin } = pendingClick;
     cancelClick();
     if (!tracksMouse() || document.activeElement !== term.textarea) return;
     // 실제 mouseup이 이미 끝났으므로 누름과 뗌을 원래 좌표로 함께 전달한다.
-    root.dispatchEvent(new MouseEvent("mousedown", down));
-    root.dispatchEvent(new MouseEvent("mouseup", up));
+    // 클릭을 보류하는 동안 키 바가 나타나 창이 움직여도 터미널 안의 위치는 같다.
+    const current = screen.getBoundingClientRect();
+    for (const event of [down, up]) {
+      root.dispatchEvent(new MouseEvent(event.type, {
+        bubbles: true, cancelable: true, view: window, detail: event.detail,
+        clientX: event.clientX - origin.left + current.left,
+        clientY: event.clientY - origin.top + current.top,
+        button: event.button, buttons: event.buttons,
+        altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey,
+      }));
+    }
   }
 
   // 다음 입력과 순서가 바뀌거나 다른 탭으로 옮긴 뒤 클릭이 실행되지 않게 한다.
   root.addEventListener("keydown", sendClick, capture);
   root.addEventListener("wheel", sendClick, capture);
-  installTouchScroll(term, events.signal);
+  installTouchScroll(term, screen, events.signal);
   root.addEventListener("blur", cancelGesture, capture);
   window.addEventListener("blur", cancelGesture, { signal: events.signal });
 
@@ -108,6 +117,7 @@ export function installTerminalSelection(term, mac) {
 
     down.preventDefault();
     down.stopImmediatePropagation();
+    const origin = screen.getBoundingClientRect();
     term.focus();
     pendingDrag?.abort();
     pendingDrag = new AbortController();
@@ -133,7 +143,7 @@ export function installTerminalSelection(term, mac) {
       pendingDrag.abort();
       // 이동이 없을 때 실제 mouseup 직전에 일반 클릭의 시작을 넘기면
       // 두 번째 클릭 전에 화면이 바뀔 수 있어 두 이벤트 모두 잠시 보류한다.
-      pendingClick = { down, up, timer: setTimeout(sendClick, MULTI_CLICK_MS) };
+      pendingClick = { down, up, origin, timer: setTimeout(sendClick, MULTI_CLICK_MS) };
     }, options);
   }, capture);
 

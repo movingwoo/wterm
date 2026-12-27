@@ -19,7 +19,10 @@ async function login(page) {
         if (this.url.includes("/ws/") && typeof data === "string") {
           const message = JSON.parse(data);
           if (message.type === "resize") this.sizes = [...(this.sizes || []), message];
-          if (message.type === "input") this.inputs = (this.inputs || 0) + 1;
+          if (message.type === "input") {
+            this.inputs = (this.inputs || 0) + 1;
+            if (message.data.startsWith("\x1b[<")) this.mouse = (this.mouse || "") + message.data;
+          }
         }
         super.send(data);
       }
@@ -338,6 +341,18 @@ async function checkTablet(page) {
   const drawer = page.locator("#sidebar-toggle");
   const split = page.locator(".pane-split-btn:visible");
   const direction = side => page.locator('.dock-pad [data-direction="' + side + '"]');
+  const pointers = BROWSER === "chromium" ? ["touch", "mouse", "pen"] : ["touch", "mouse"];
+  async function press(type, x, y) {
+    if (type === "touch") return page.touchscreen.tap(x, y);
+    if (type === "mouse") return page.mouse.click(x, y);
+    const cdp = await page.context().newCDPSession(page);
+    for (const [event, buttons] of [["mousePressed", 1], ["mouseReleased", 0]]) {
+      await cdp.send("Input.dispatchMouseEvent", {
+        type: event, pointerType: "pen", button: "left", buttons, clickCount: 1, x, y,
+      });
+    }
+    await cdp.detach();
+  }
   const shot = name => SHOTS && page.screenshot({
     path: path.join(SHOTS, name + "-" + BROWSER + ".png"), animations: "disabled",
   });
@@ -408,6 +423,7 @@ async function checkTablet(page) {
   await keyBar.getByText("^C").tap();
   assert.deepEqual(await inputs(), [before[0] + 1, before[1]]);
   fs.writeFileSync(path.join(TEST_DIR, "1.txt"), "");
+  fs.writeFileSync(path.join(TEST_DIR, "2.txt"), "");
   await drawer.tap();
   await page.locator(".open-files").tap();
   await page.locator(".sftp-list").getByText("새 폴더").waitFor();
@@ -439,13 +455,55 @@ async function checkTablet(page) {
   await direction("bottom").tap();
   assert.ok((await pane(files).boundingBox()).y > (await pane(local).boundingBox()).y);
   // 키 바가 사라지면서 아래 창이 밀려도 터치한 파일이 선택돼야 한다.
-  await local.locator(".tab-name").tap();
-  await keyBar.waitFor();
-  await page.locator(".sftp-name").filter({hasText: "1.txt"}).tap();
-  assert.ok(await page.getByRole("checkbox", {name: "1.txt 선택"}).isChecked());
-  assert.ok(await keyBar.isHidden());
+  for (const type of pointers) {
+    await local.locator(".tab-name").click();
+    await keyBar.waitFor();
+    const name = type === "mouse" ? "2.txt" : "1.txt";
+    const file = page.locator(".sftp-name").filter({hasText: name});
+    await file.waitFor();
+    await file.scrollIntoViewIfNeeded();
+    const box = await file.boundingBox();
+    await press(type, box.x + box.width / 2, box.y + box.height / 2);
+    assert.deepEqual(await page.locator(".sftp-list .chosen .sftp-name").allTextContents(), [name], type);
+    assert.ok(await keyBar.isHidden());
+  }
   await resize(false);
   await shot("tablet-rows");
+
+  // 위 파일 창에서 아래 TUI로 전환하면 키 바가 나타나 터미널이 위로 이동한다.
+  await pane(files).locator(".pane-merge-btn").tap();
+  await local.locator(".tab-move").tap();
+  await direction("bottom").tap();
+  await page.keyboard.insertText(
+    "stty -echo; printf '\\033[?1049h\\033[?1002h\\033[?1006h\\033[H\\033[2JREADY-%s' TUI; cat >/dev/null");
+  await page.keyboard.press("Enter");
+  await pane(local).locator(".xterm-rows").filter({hasText: "READY-TUI"}).waitFor();
+  const screen = pane(local).locator(".xterm-screen");
+  for (const type of pointers) {
+    await files.locator(".tab-name").click();
+    assert.ok(await keyBar.isHidden());
+    const box = await screen.boundingBox();
+    const {cols, rows} = await page.evaluate(() => {
+      sockets[0].mouse = "";
+      return sockets[0].sizes.at(-1);
+    });
+    await press(type, box.x + 5.5 * box.width / cols, box.y + 0.5 * box.height / rows);
+    await keyBar.waitFor();
+    await page.waitForFunction(() => sockets[0].mouse.endsWith("m"));
+    assert.ok((await screen.boundingBox()).y < box.y);
+    assert.equal(await page.evaluate(() => sockets[0].mouse), "\x1b[<0;6;1M\x1b[<0;6;1m", type);
+  }
+
+  // 최대화한 터미널 위를 눌러도 열린 서랍의 배경 버튼만 입력을 받는다.
+  await local.locator(".tab-name").dblclick();
+  await page.locator(".pane.maximized").waitFor();
+  await drawer.tap();
+  assert.equal(await drawer.getAttribute("aria-expanded"), "true");
+  assert.equal(await page.evaluate(() => document.elementFromPoint(720, 300).id), "sidebar-scrim");
+  await page.touchscreen.tap(720, 300);
+  assert.equal(await drawer.getAttribute("aria-expanded"), "false");
+  await pane(local).locator(".pane-split-btn").tap();
+  await files.locator(".tab-name").tap();
   await files.locator(".tab-move").tap();
   await direction("center").waitFor();
   await page.setViewportSize({width: 899, height: 1024});
@@ -464,11 +522,53 @@ async function checkTablet(page) {
   console.log("tablet split, touch buttons, resize, key routing, file tab and rotation OK");
 }
 
+async function checkTabletClose(page) {
+  const errors = await login(page);
+  await page.locator(".project").first().waitFor();
+  const headers = {Origin: TEST_BASE};
+  const saved = await page.request.post(TEST_BASE + "/api/connections", {
+    headers, data: {name: "태블릿 작업 세션", method: "shell", path: TEST_DIR},
+  });
+  assert.equal(saved.status(), 200);
+  const {id} = await saved.json();
+  const end = TEST_BASE + "/api/session/end?project=" + id;
+  const address = new RegExp("^#" + id + "/shell/[a-f0-9]{32}$");
+  const tabs = page.locator(".tab");
+  const first = tabs.first();
+  // 폭 364px에서 종료된 탭의 긴 태그와 버튼이 다음 탭에 겹치던 경우.
+  await page.evaluate(() => localStorage.setItem("wterm.split.ratio", String(364 / (900 - 24))));
+  await page.locator(".connection-open").tap();
+  await page.waitForURL(url => address.test(url.hash));
+  const original = page.url();
+  assert.equal((await page.request.post(end, {headers})).status(), 200);
+  await first.locator(".tab-agent").filter({hasText: "종료"}).waitFor();
+  await page.locator("#sidebar-toggle").tap();
+  await page.locator(".connection-new").tap();
+  await page.waitForURL(url => address.test(url.hash) && url.href !== original);
+  const session = new URL(page.url()).hash.split("/").at(-1);
+  await page.locator(".pane-split-btn").tap();
+  await page.locator('.dock-pad [data-direction="right"]').tap();
+  await first.locator(".tab-name").tap();
+  const strip = page.locator(".tab-bar").filter({has: tabs});
+  await strip.evaluate(el => { el.scrollLeft = 66; });
+  assert.ok(await strip.evaluate(el => el.scrollLeft > 0));
+  const close = await first.locator(".tab-close").boundingBox();
+  assert.ok(close.width >= 44 && close.x + close.width <= (await tabs.nth(1).boundingBox()).x);
+  await page.touchscreen.tap(close.x + close.width - 5, close.y + close.height / 2);
+  assert.equal(await tabs.count(), 1);
+  assert.equal(new URL(page.url()).hash, "#" + id + "/shell/" + session);
+  assert.equal((await page.request.post(end + "&session=" + session, {headers})).status(), 200);
+  assert.deepEqual(errors, []);
+  console.log("tablet close button stays inside its tab after horizontal scrolling OK");
+}
+
 (async () => {
   const browser = await require("playwright")[BROWSER].launch({executablePath: BROWSER_PATH});
   try {
     await check(await browser.newPage({viewport: {width: 1440, height: 900}, colorScheme: "dark"}));
-    await checkTablet(await browser.newPage({viewport: {width: 900, height: 768}, hasTouch: true}));
+    const tablet = {viewport: {width: 900, height: 768}, hasTouch: true};
+    await checkTablet(await browser.newPage(tablet));
+    await checkTabletClose(await browser.newPage(tablet));
   } finally {
     await browser.close();
   }

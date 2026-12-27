@@ -513,10 +513,12 @@ import { createPaneDock } from "./modules/pane-dock.js";
 
   // 상하 분할에서 터치가 시작되자마자 키 바를 숨기면 클릭 전에 아래 창이
   // 밀려 다른 파일이 선택된다. 클릭 없는 스와이프 뒤에는 다음 입력이 이 상태를 푼다.
-  let awaitingTap = false;
+  // 태블릿에서는 펜과 마우스도 클릭 대상이 확정될 때까지 키 바가 움직이지 않게 한다.
+  let awaitingClick = false;
   for (const type of ["pointerdown", "pointercancel", "click", "keydown"]) {
     document.addEventListener(type, e => {
-      awaitingTap = e.type === "pointerdown" && e.pointerType === "touch" && panesEl.contains(e.target);
+      awaitingClick = e.type === "pointerdown" && panesEl.contains(e.target) &&
+        (e.pointerType === "touch" || (mobileLayout.matches && e.button === 0));
     }, true);
   }
 
@@ -650,9 +652,9 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 안일 때만 옮긴다. 터치는 제외한다 — 스크롤하려고 짚은 손가락에 소프트
     // 키보드가 올라온다.
     function onPanePress(e) {
-      if (awaitingTap || dock.showing || e.target === mergeEl || e.target.closest(".tab")) return;
-      focusPane(pane);
-      if (e.type === "click") return;
+      if (dock.showing || e.target === mergeEl || e.target.closest(".tab")) return;
+      if (!awaitingClick) focusPane(pane);
+      if (e.type === "click" || e.pointerType === "touch") return;
       if (stackEl.contains(e.target) && !searchEl.contains(e.target)) pane.activeTab?.term?.focus();
     }
     el.addEventListener("pointerdown", onPanePress, true);
@@ -660,7 +662,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     // 키보드로 다른 창의 검색창이나 파일 탭에 들어갈 때도 단축키 대상을 맞춘다.
     // 터치 직후 브라우저가 보내는 mousedown의 focusin도 클릭보다 먼저 온다.
     stackEl.addEventListener("focusin", () => {
-      if (!awaitingTap) focusPane(pane);
+      if (!awaitingClick) focusPane(pane);
     });
 
     panes.push(pane);

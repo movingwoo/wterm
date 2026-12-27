@@ -1429,6 +1429,8 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
 
   /* 홈 인디케이터와 가로 화면의 노치가 터미널/키 바를 덮지 않게 한다. */
   #terminal-pane {
+    /* 최대화한 창과 이동 가이드도 서랍의 배경 버튼 아래에 둔다. */
+    isolation: isolate;
     padding-top: env(safe-area-inset-top);
     padding-right: env(safe-area-inset-right);
   }
@@ -1485,7 +1487,9 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
   body.split .tab-bar { flex: 1 1 216px; }
   body.split .pane-actions { margin-left: auto; }
   .tab-bar { padding: 4px 4px 0; }
-  .tab { max-width: min(252px, 100%); padding-block: 3px; touch-action: manipulation; }
+  /* 이름만 줄이고 태그와 버튼까지 담은 탭 전체를 가로로 스크롤한다. */
+  .tab { max-width: none; padding-block: 3px; touch-action: manipulation; }
+  .tab-name { max-width: 8em; }
   .pane-btn, .tab-move, .tab-close {
     min-width: 44px;
     min-height: 44px;
