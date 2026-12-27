@@ -9,6 +9,45 @@ export function requestBrowserCopy() {
 
 const MULTI_CLICK_MS = 500;
 
+// xterm 6의 스크롤백은 브라우저의 기본 스크롤 영역이 아니다. 한 손가락으로
+// 세로로 밀 때만 이동 거리를 행으로 바꾸고 탭과 두 손가락 제스처는 그대로 둔다.
+function installTouchScroll(term, signal) {
+  const screen = term.element.querySelector(".xterm-screen");
+  const canScroll = () => term.buffer.active.type === "normal" && term.buffer.active.baseY > 0 &&
+    term.modes.mouseTrackingMode === "none";
+  let swipe;
+  const reset = () => { swipe = null; };
+
+  screen.addEventListener("touchstart", event => {
+    reset();
+    if (event.touches.length !== 1 || !canScroll()) return;
+    const { clientX: x, clientY: y } = event.touches[0];
+    const height = screen.getBoundingClientRect().height / term.rows;
+    if (height > 0) swipe = { x, y, height, vertical: false };
+  }, { passive: true, signal });
+  screen.addEventListener("touchmove", event => {
+    if (!swipe) return;
+    if (event.touches.length !== 1 || !canScroll()) return reset();
+    const { clientX, clientY } = event.touches[0];
+    const dy = swipe.y - clientY;
+    if (!swipe.vertical) {
+      const dx = Math.abs(swipe.x - clientX);
+      if (Math.max(dx, Math.abs(dy)) < 8) return;
+      if (dx >= Math.abs(dy)) return reset();
+      swipe.vertical = true;
+    }
+    event.preventDefault();
+    // 한 행에 못 미친 거리는 다음 이동에 더한다. 느리게 밀어도 스크롤된다.
+    const rows = Math.trunc(dy / swipe.height);
+    if (rows) {
+      swipe.y -= rows * swipe.height;
+      term.scrollLines(rows);
+    }
+  }, { passive: false, signal });
+  screen.addEventListener("touchend", reset, { signal });
+  screen.addEventListener("touchcancel", reset, { signal });
+}
+
 /* 전체 화면 프로그램의 선택 표시만으로는 브라우저의 copy 이벤트에 텍스트가 없다.
  * 클릭은 프로그램에 전달하고 드래그는 xterm의 기본 선택기로 처리한다. */
 export function installTerminalSelection(term, mac) {
@@ -47,6 +86,7 @@ export function installTerminalSelection(term, mac) {
   // 다음 입력과 순서가 바뀌거나 다른 탭으로 옮긴 뒤 클릭이 실행되지 않게 한다.
   root.addEventListener("keydown", sendClick, capture);
   root.addEventListener("wheel", sendClick, capture);
+  installTouchScroll(term, events.signal);
   root.addEventListener("blur", cancelGesture, capture);
   window.addEventListener("blur", cancelGesture, { signal: events.signal });
 
