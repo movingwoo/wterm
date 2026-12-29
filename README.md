@@ -57,4 +57,7 @@ shasum -a 256 --ignore-missing -c SHA256SUMS &&
 
 ## 라이선스
 
-W-Term은 [MIT 라이선스](LICENSE)를 따릅니다.
+Copyright (c) 2026 movingwoo
+
+W-Term은 [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`)에 따라 배포됩니다.  
+함께 배포하는 xterm.js와 애드온은 [MIT 라이선스](THIRD_PARTY_NOTICES.md)를 따릅니다.
