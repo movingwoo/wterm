@@ -21,6 +21,7 @@ This file contains the detailed architecture, protocol, operational assumptions,
 - `connection_order` stores optional positions separately from the version 2 connection records. Publish the catalog in this order, followed by new entries in insertion order. Move a single ID under the same write lock as catalog edits. Preserve running sessions and their original settings.
 - Reserve additional shell numbers in `shell_counters` in a worker thread under the catalog write lock. Commit the reservation before starting the shell. Never reuse a reserved number after a failed spawn, restart or updater rollback. A rollback keeps the larger counter for each connection ID shared by both databases. The default shell stays number 1. These numbers serve the transition keys and older clients. Each saved shell, including the default, gets a fresh UUIDv4 on startup. Under the connection's `#shells` lock, give each additional shell the smallest available display number starting at 2. Keep it through detach and never renumber a live shell.
 - `server/sftp.py` and `server/host_keys.py`: manage file transfers, authentication prompts, and host key verification with AsyncSSH.
+- `server/images.py` binds image reads to a live shell or file socket. `server/image_files.py` checks paths, file types, byte counts and image dimensions.
 - `server/session.py`: spawns PTYs and manages input, resize, replay, detach grace, and termination.
 - `server/main.py`: FastAPI middleware/routes, Origin checks, terminal WebSocket protocol, proxy handling, PID locking, and dependency assembly. It must keep loading `projects.json` at import time for the real-process repo-copy test isolation.
 - `server/auth.py`: in-memory token issuance/expiry, login cost limiting, open-WebSocket revocation, and login/logout response construction.
@@ -103,9 +104,18 @@ Anything else a client sends is ignored silently, and the receive loop must stay
 
 `/api/projects/ws` is the authenticated server-to-client project-status channel. It sends JSON text `{"type":"projects","projects":[...],"servers":[...],"connections":[...]}` and ignores all client frames. Session start and the point where termination becomes irreversible mark the snapshot dirty immediately; natural process exit does the same. A single server task computes and broadcasts the full snapshot to every subscriber, so work must never be moved back into a per-browser polling loop. New subscriptions, catalog changes and file-tab state changes also trigger a snapshot. Projects report `shell_live` and saved connections report `live`. Building the snapshot uses only in-memory state. The channel follows the terminal socket's Origin-before-accept rule, 4401 authentication behavior, token watchdog, logout revocation, and throttled pre-authentication audit logging.
 
+The first shell `status` and SFTP `list` carry an opaque `image_source` for that attachment.
+The authenticated `/api/images/ws` socket takes `{source, path, reuse}` and returns a single binary
+image or a JSON error. Check the source and login on each read. Only use its original connection
+settings and starting directory. A matching SFTP client may be borrowed through the file tab's
+source ID. Keep its directory, handles and transfer queue independent. Close the image socket and
+any dedicated SFTP connection when the source disconnects. Keep paths and IDs out of logs and URLs.
+
 ## Frontend tabs and panes
 
 The UI keeps one tab per session. Each terminal tab owns its `Terminal`, `FitAddon`, WebSocket, reconnect counter, and status. Each pane owns its tab bar, terminal stack, search UI and active tab. Exactly one pane is focused.
+
+- **Image tabs** are keyed by source attachment and file path. Open OSC 8 image links only on a user click or tap. Keep xterm's private cell lookup isolated in `static/modules/image-link.js`. Verify it with `tests/browser/images.cjs` on upgrades. Images can move between panes, have no terminal search, key bar or URL restoration, and are cleared on authentication loss.
 
 - **Up to four panes on desktop.** `static/modules/pane-layout.js` represents each split as a grid with two children and one separator. Split only the target pane. Preserve the other ratios and the original top-level left/right preference. Collapse a pane emptied by moving or closing its last tab, keeping the sibling subtree intact. An explicitly created empty pane stays available to open a connection.
 - **Button and drag placement share one guide** in `static/modules/pane-dock.js`. Show the destination before committing. Escape and dropping outside cancel. At `MAX_PANES` (4), moving a tab into another pane remains available. A preview must never resize a PTY or create a session.

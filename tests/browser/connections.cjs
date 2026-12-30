@@ -419,6 +419,27 @@ async function checkShellTabs(pc, mobile, id) {
     await pc.keyboard.press("Enter");
     await terminal.filter({hasText: "SHELL-READY"}).waitFor();
     assert.equal((await terminal.innerText()).includes("browser-test-password"), false);
+    // 열린 파일 탭을 빌리면 추가 인증이 없다. 파일 탭을 닫은 뒤에는 이미지
+    // 소켓에서 한 번만 인증하고 다음 새로고침까지 같은 연결을 사용한다.
+    fs.writeFileSync(path.join(TEST_DIR, "preview.png"), Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+    const link = terminal.locator(":scope > div").filter({hasText: "Preview"});
+    await link.waitFor();
+    const box = await link.boundingBox();
+    await pc.mouse.click(box.x + 12, box.y + box.height / 2);
+    const viewer = pc.locator(".image-viewer.active");
+    await viewer.locator("canvas").waitFor();
+    await pc.locator(".tab:has(.tab-agent.sftp) .tab-close").click();
+    const refresh = viewer.getByText("새로고침");
+    await refresh.click();
+    const secret = viewer.locator(".sftp-login input");
+    await secret.fill("browser-test-password");
+    await pc.keyboard.press("Enter");
+    await viewer.locator("canvas").waitFor();
+    assert.equal(await secret.inputValue(), "");
+    await refresh.click();
+    await viewer.locator("canvas").waitFor();
+    await pc.locator(".tab:has(.tab-agent.image) .tab-close").click();
     await pc.keyboard.press("Enter");
     console.log("SFTP trust cancel, approve and retry, auto auth and SSH password fallback OK");
     assert.deepEqual(errors, []);

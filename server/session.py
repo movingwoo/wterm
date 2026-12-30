@@ -77,6 +77,11 @@ def login_shell() -> str:
         return "/bin/sh"
 
 
+def _local_root(cwd: str) -> tuple[str, os.stat_result]:
+    path = os.path.realpath(cwd, strict=True)
+    return path, os.stat(path, follow_symlinks=False)
+
+
 @dataclass
 class _Outbound:
     kind: str
@@ -106,6 +111,8 @@ class Session:
         self.session_id = uuid.uuid4().hex
         self.display_number = display_number
         self.cwd = cwd
+        self.local_root: tuple[str, os.stat_result] | None = None
+        self.sftp_home: str | None = None
         self.grace_seconds = grace_seconds
         self.idle_seconds = idle_seconds
         self.ssh = ssh
@@ -177,14 +184,21 @@ class Session:
         # 다름)을 존중한다.
         return [login_shell(), "-l"]
 
-    def spawn(self) -> None:
+    async def spawn(self) -> None:
         cmd = self._command()
+        if self.ssh is None:
+            # 설정 비교에는 cwd 원문을 남긴다. 이미지에는 기동 당시의 실제 경로와
+            # 디렉터리 식별자를 사용한다. 확인 실패 시 이미지 접근만 비활성화한다.
+            with suppress(OSError, ValueError):
+                self.local_root = await asyncio.to_thread(_local_root, self.cwd)
 
         pid, master_fd = pty.fork()  # 자식은 setsid + PTY를 제어 터미널로 가짐
         if pid == 0:  # 자식 프로세스
             try:
                 if self.ssh is None:
                     os.chdir(self.cwd)  # 원격 경로는 로컬에 없음 — ssh 명령이 cd 수행
+                    if self.local_root and not os.path.samestat(os.stat("."), self.local_root[1]):
+                        os._exit(127)  # 검사와 chdir 사이에 디렉터리가 바뀌었다.
                 env = dict(os.environ)
                 if self.ssh is None:
                     env.update(self.project_env)
@@ -275,9 +289,12 @@ class Session:
         """초기 status와 모든 기기의 연결 목록에 같은 ID와 표시 번호를 보낸다."""
         return {"id": self.session_id, "number": self.display_number}
 
-    def send_status(self, message: str, *, session: int | None = None) -> None:
+    def send_status(self, message: str, *, session: int | None = None,
+                    image_source: str | None = None) -> None:
         """PTY 출력과 순서가 섞이지 않도록 status도 같은 writer에 넣는다."""
         payload: dict[str, object] = {"type": "status", "message": message}
+        if image_source:
+            payload["image_source"] = image_source
         if session is not None:
             payload["session"] = session
             payload["shell"] = self.shell_info()
@@ -783,7 +800,7 @@ class SessionManager:
         if self._state_changed is not None:
             self._state_changed()
 
-    def start_locked(
+    async def start_locked(
         self,
         project_name: str,
         cwd: str,
@@ -805,7 +822,7 @@ class SessionManager:
             grace_expired=lambda expired: self._expire_grace(project_name, expired),
             idle_expired=lambda expired: self._expire_idle(project_name, expired),
         )
-        session.spawn()
+        await session.spawn()
         self.sessions[project_name] = session
         if self._state_changed is not None:
             self._state_changed()

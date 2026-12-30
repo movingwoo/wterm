@@ -29,6 +29,25 @@ async function check(browser, platform) {
   await page.keyboard.insertText("stty -echo; printf 'READY-%s' COPY; cat >/dev/null");
   await page.keyboard.press("Enter");
   await page.locator(".xterm-rows").filter({hasText: "READY-COPY"}).waitFor();
+  // 일반 셸에서 이미지 링크 위를 드래그하면 이전 선택과 관계없이 새로 선택한다.
+  await page.evaluate(() => new Promise(resolve => testTerm.write(
+    "\x1b[H\x1b[2J\x1b]8;;file:///file.png\x1b\\test-테스트-WT\x1b]8;;\x1b\\", resolve)));
+  const {x, y, w} = await page.evaluate(() => {
+    const box = testTerm.element.querySelector(".xterm-screen").getBoundingClientRect();
+    return {x: box.left + 1, y: box.top + box.height / testTerm.rows / 2, w: box.width / testTerm.cols};
+  });
+  async function drag() {
+    await page.mouse.move(x, y);
+    await page.evaluate(() => { window.sent = ""; });
+    await page.mouse.down();
+    await page.mouse.move(x + 14 * w, y, {steps: 8});
+    await page.mouse.up();
+    await page.mouse.move(x + 19 * w, y);
+    assert.equal(await page.evaluate(() => testTerm.getSelection()), "test-테스트-WT");
+  }
+  await drag();
+  assert.equal(await page.locator(".image-viewer").count(), 0);
+  await page.evaluate(() => testTerm.clearSelection());
   await page.evaluate(() => {
     // 격리한 터미널에서 Codex와 Claude의 대체 화면, 마우스와 붙여넣기 모드를 재현한다.
     window.sent = "";
@@ -47,19 +66,6 @@ async function check(browser, platform) {
       "\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?2004h" +
       "\x1b[H\x1b[2Jtest-테스트-WT Codex", resolve));
   });
-  const {x, y, w} = await page.evaluate(() => {
-    const box = testTerm.element.querySelector(".xterm-screen").getBoundingClientRect();
-    return {x: box.left + 1, y: box.top + box.height / testTerm.rows / 2, w: box.width / testTerm.cols};
-  });
-  async function drag() {
-    await page.mouse.move(x, y);
-    await page.evaluate(() => { window.sent = ""; });
-    await page.mouse.down();
-    await page.mouse.move(x + 14 * w, y, {steps: 8});
-    await page.mouse.up();
-    await page.mouse.move(x + 19 * w, y);
-    assert.equal(await page.evaluate(() => testTerm.getSelection()), "test-테스트-WT");
-  }
   await page.evaluate(() => {
     window.copies = [];
     window.browserCopy = () => {

@@ -1,3 +1,5 @@
+import { imagePathAt, installImageTap } from "./image-link.js";
+
 // 브라우저가 명령을 거부하면 단축키나 기본 메뉴로 다시 복사할 수 있다.
 export function requestBrowserCopy() {
   try {
@@ -50,10 +52,11 @@ function installTouchScroll(term, signal) {
 
 /* 전체 화면 프로그램의 선택 표시만으로는 브라우저의 copy 이벤트에 텍스트가 없다.
  * 클릭은 프로그램에 전달하고 드래그는 xterm의 기본 선택기로 처리한다. */
-export function installTerminalSelection(term, mac) {
+export function installTerminalSelection(term, mac, openImage) {
   const root = term.element;
   const events = new AbortController();
   const capture = { capture: true, signal: events.signal };
+  installImageTap(term, openImage, events.signal);
   let pendingDrag;
   let pendingClick;
 
@@ -102,7 +105,9 @@ export function installTerminalSelection(term, mac) {
     const multiClick = plain && down.button === 0 && (down.detail === 2 || down.detail === 3);
     if (multiClick) cancelClick();
     else sendClick();
-    if (!plain || !down.target.closest(".xterm-screen") || !tracksMouse()) return;
+    if (!plain || !down.target.closest(".xterm-screen")) return;
+    const image = down.button === 0 && !multiClick && imagePathAt(term, down);
+    if (!image && !tracksMouse()) return;
     const contextMenu = down.button === 2 && term.hasSelection();
     if (down.button !== 0 && !contextMenu) return;
 
@@ -115,10 +120,12 @@ export function installTerminalSelection(term, mac) {
     // 누른 곳부터 선택하도록 첫 이동에서 원래 좌표의 mousedown을 넘긴다.
     function startSelection() {
       pendingDrag.abort();
+      // 일반 셸의 Shift+클릭은 새 선택이 아니라 기존 선택을 확장한다.
+      const force = term.modes.mouseTrackingMode !== "none";
       root.dispatchEvent(new MouseEvent("mousedown", {
         bubbles: true, cancelable: true, view: window, detail: down.detail,
         clientX: down.clientX, clientY: down.clientY, button: down.button, buttons: down.buttons,
-        altKey: mac, shiftKey: !mac,
+        altKey: force && mac, shiftKey: force && !mac,
       }));
     }
     // 더블클릭과 세 번 클릭은 xterm에서 단어와 줄을 선택한다. 선택 후 우클릭도
@@ -131,6 +138,10 @@ export function installTerminalSelection(term, mac) {
     document.addEventListener("mouseup", up => {
       if (up.button !== 0) return;
       pendingDrag.abort();
+      if (image) {
+        if (up.isTrusted && imagePathAt(term, up) === image) openImage(image);
+        return;
+      }
       // 이동이 없을 때 실제 mouseup 직전에 일반 클릭의 시작을 넘기면
       // 두 번째 클릭 전에 화면이 바뀔 수 있어 두 이벤트 모두 잠시 보류한다.
       pendingClick = { down, up, timer: setTimeout(sendClick, MULTI_CLICK_MS) };
@@ -139,6 +150,7 @@ export function installTerminalSelection(term, mac) {
 
   // 1003 모드의 단순 포인터 이동도 xterm에서는 입력으로 취급되어 선택이 풀린다.
   root.addEventListener("mousemove", event => {
+    if (!event.buttons) root.classList.toggle("image-hover", !!imagePathAt(term, event));
     if (!event.buttons && term.hasSelection() && term.modes.mouseTrackingMode === "any") {
       event.stopImmediatePropagation();
     }

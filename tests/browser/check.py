@@ -40,6 +40,7 @@ class PasswordServer(asyncssh.SSHServer):
 
 async def password_shell(process):
     process.stdout.write("SHELL-READY\n")
+    process.stdout.write("\x1b]8;;file:///preview.png\x1b\\Preview\x1b]8;;\x1b\\\n")
     await process.stdin.readline()
     process.exit(0)
 
