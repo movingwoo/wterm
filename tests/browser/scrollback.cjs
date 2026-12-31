@@ -1,20 +1,13 @@
 // 390px 터미널의 실제 스크롤 위치와 검색 결과에 그려진 색을 검사한다.
 const assert = require("node:assert/strict");
+const viewport = require("./support/viewport.cjs");
 const { TEST_BASE, TEST_PWD, BROWSER = "webkit", BROWSER_PATH } = process.env;
 
 async function checkKeyboard(page) {
   // 화면 키보드가 레이아웃을 바꾸지 않고 보이는 영역만 줄이는 경우를 재현한다.
   const rows = await page.evaluate(() => testTerm.rows);
   const height = 460, top = 18;
-  async function viewport(height, offsetTop, scale = 1) {
-    await page.evaluate(values => {
-      for (const [key, value] of Object.entries(values)) {
-        Object.defineProperty(visualViewport, key, {configurable: true, value});
-      }
-      visualViewport.dispatchEvent(new Event("resize"));
-    }, {height, offsetTop, scale});
-  }
-  await viewport(height, top);
+  await viewport(page, height, top);
   await page.waitForFunction(before => testTerm.rows < before, rows);
   const reduced = await page.evaluate(() => testTerm.rows);
   const bar = await page.locator("#key-bar").boundingBox();
@@ -32,13 +25,24 @@ async function checkKeyboard(page) {
   }
   assert.deepEqual(await page.locator("#key-bar").boundingBox(), bar);
   await page.keyboard.press("Escape");
-  await viewport(height / 2, top / 2, 2);
+  await viewport(page, height / 2, top / 2, 2);
   assert.deepEqual(await page.locator("#key-bar").boundingBox(), bar);
   assert.equal(await page.evaluate(() => testTerm.rows), reduced);
-  await page.evaluate(() => {
-    for (const key of ["height", "offsetTop", "scale"]) delete visualViewport[key];
-    visualViewport.dispatchEvent(new Event("resize"));
-  });
+  // 확대를 유지한 채 키보드를 닫고 가로로 회전해도 이전 세로 위치가 남지 않는다.
+  await viewport(page, 411, 420);
+  await viewport(page, 411 / 1.1, 420, 1.1);
+  const portrait = page.viewportSize();
+  await viewport(page, portrait.height / 1.1, 0, 1.1);
+  const restored = await page.locator("#terminal-pane").boundingBox();
+  assert.equal(restored.y, 0);
+  assert.equal(restored.height, portrait.height);
+  await page.setViewportSize({width: portrait.height, height: portrait.width});
+  await viewport(page, portrait.width / 1.1, 0, 1.1);
+  const landscape = await page.locator("#terminal-pane").boundingBox();
+  assert.equal(landscape.y, 0);
+  assert.equal(landscape.height, portrait.width);
+  await page.setViewportSize(portrait);
+  await viewport(page);
   await page.waitForFunction(before => testTerm.rows === before, rows);
   assert.equal(await page.locator("#key-bar").evaluate(el => el.getBoundingClientRect().bottom), page.viewportSize().height);
 }

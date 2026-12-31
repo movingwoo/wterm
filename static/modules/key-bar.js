@@ -20,13 +20,15 @@ function trackViewport(mobileLayout) {
   if (!viewport) return;
   const style = document.documentElement.style;
   function sync() {
-    // 두 손가락으로 페이지 자체를 확대하는 동안에는 셸의 행 수를 유지한다.
-    if (mobileLayout.matches && viewport.scale !== 1) return;
-    if (!mobileLayout.matches || !viewport.height || viewport.height >= window.innerHeight) {
+    // 확대 중에 키보드를 닫아도 이전 높이와 스크롤 위치를 해제한다.
+    const visibleHeight = Math.round(viewport.height * viewport.scale);
+    if (!mobileLayout.matches || !visibleHeight || visibleHeight >= window.innerHeight) {
       style.removeProperty("--visible-height");
       style.removeProperty("--visible-top");
       return;
     }
+    // 두 손가락으로 페이지 자체를 확대하는 동안에는 셸의 행 수를 유지한다.
+    if (viewport.scale !== 1) return;
     const top = Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - viewport.height));
     style.setProperty("--visible-height", viewport.height + "px");
     style.setProperty("--visible-top", top + "px");
