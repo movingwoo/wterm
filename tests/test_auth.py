@@ -219,7 +219,7 @@ def test_https_proxy_enforces_secure_cookie_and_origin(start_server):
 
     # 브라우저는 HTTPS 출처에서 받은 쿠키를 프록시에 보내고 프록시는 그대로 전달한다.
     headers = {**forwarded, "Cookie": "wterm_token=" + login.cookies["wterm_token"]}
-    for path in ("/ws/demo", "/api/projects/ws", "/api/sftp/ws?project=demo"):
+    for path in ("/ws/demo", "/api/projects/ws", "/api/sftp/ws?project=demo", "/api/images/ws"):
         with pytest.raises(InvalidStatus) as denied:
             with connect(h.ws_url + path, origin=h.origin, additional_headers=headers, proxy=None):
                 pytest.fail("평문 출처로 소켓이 열렸다")
