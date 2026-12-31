@@ -180,7 +180,8 @@ html, body {
 }
 
 /* dvh는 모바일 주소창과 소프트 키보드가 드나들 때 실제 보이는 높이를 따른다.
-   지원하지 않는 브라우저는 바로 앞의 100%를 그대로 쓴다. */
+   지원하지 않는 브라우저는 바로 앞의 100%를 그대로 쓴다.
+   키보드가 떠도 dvh가 유지되는 브라우저는 아래에서 보이는 영역으로 높이를 제한한다. */
 body {
   display: flex;
   height: 100dvh;
@@ -1479,6 +1480,15 @@ body.sidebar-collapsed .term-host.sftp { --file-gutter: 16px; }
     opacity: 0;
     pointer-events: none;
   }
+
+  /* 키보드가 레이아웃 위에 뜨면 key-bar.js가 실제 보이는 영역을 알려 준다. */
+  #terminal-pane, #sidebar {
+    max-height: var(--visible-height, none);
+    top: var(--visible-top, 0px);
+  }
+  #sidebar-toggle { top: calc(var(--visible-top, 0px) + var(--visible-height, 100%) / 2); }
+  /* iPhone Safari에서 입력란에 포커스를 줄 때 페이지가 자동 확대되지 않게 한다. */
+  #login-form input, .search-bar input, .xterm .xterm-helper-textarea { font-size: 16px; }
 
   /* 홈 인디케이터와 가로 화면의 노치가 터미널/키 바를 덮지 않게 한다. */
   #terminal-pane {
