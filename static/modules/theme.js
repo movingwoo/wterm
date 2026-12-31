@@ -37,15 +37,10 @@ export function createThemeController({ picker, getTabs, refreshSearches }) {
     return result;
   }
 
-  function resolvedTheme() {
-    if (theme !== "system") return theme;
-    return darkQuery.matches ? "dark" : "light";
-  }
-
   function noticeSgr(kind) {
-    const light = resolvedTheme() === "light";
-    if (kind === "alert") return light ? "\x1b[38;5;125m" : "\x1b[38;5;210m";
-    return light ? "\x1b[38;5;92m" : "\x1b[38;5;183m";
+    // ANSI 16색을 쓰면 테마를 바꿀 때 버퍼에 남은 안내문도 새 팔레트를 따른다.
+    // 직전 프로그램에서 지정한 배경색이나 반전 속성은 이어받지 않는다.
+    return kind === "alert" ? "\x1b[0;33m" : "\x1b[0;95m";
   }
 
   function apply() {
