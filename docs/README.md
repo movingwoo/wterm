@@ -30,5 +30,5 @@ W-Term이 직접 HTTPS를 처리했다면 [웹서버로 전환](reverse-proxy.md
 
 - [구조와 API, 테스트 실행](development.md) · [개발 규칙과 세션 동작](../AGENTS.md)
 - [배포 파일 생성과 설치 검사](development.md#배포-파일-생성과-설치-검사) · [릴리즈 절차](release-checklist.md#릴리즈-절차) · [출시 전 브라우저 점검](release-checklist.md#브라우저-검사-준비)
-- [설치 파일 검증 기록](verification.md#설치-파일-검증) · [한글 입력과 브라우저 검증 기록](verification.md#한글-입력-문제) · [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)
+- [2.1.0 릴리즈 후보 검증](verification.md#210-릴리즈-후보-검증) · [이전 설치 파일 검증](verification.md#설치-파일-검증) · [한글 입력과 브라우저 검증 기록](verification.md#한글-입력-문제) · [SSH·SFTP 전송 실험](ssh-sftp-experiment.md)
 - [라이선스](../LICENSE) · [외부 구성 요소 고지](../THIRD_PARTY_NOTICES.md)

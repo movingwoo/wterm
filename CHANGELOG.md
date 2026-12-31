@@ -5,30 +5,49 @@
 
 ## [미출시]
 
+## [2.1.0] — 2026-12-31
+
+### 업데이트 전 확인
+
+- W-Term의 라이선스가 MIT에서 [GNU AGPL v3.0](https://github.com/movingwoo/wterm/blob/v2.1.0/LICENSE) (`AGPL-3.0-only`)으로 바뀌었습니다.
+  함께 배포하는 [xterm.js와 애드온](https://github.com/movingwoo/wterm/blob/v2.1.0/THIRD_PARTY_NOTICES.md)은 기존 MIT 라이선스를 유지합니다.
+- **저장한 SSH·로컬 연결의 이전 셸 주소는 더 이상 유효하지 않습니다.** 업데이트 후 연결 목록에서 셸을 다시 여세요.
+  새 주소는 해당 셸이 실행 중이거나 재접속을 기다리는 동안만 유효합니다.
+- 업데이트하면 모든 기기의 로그인과 셸, 파일 전송이 종료됩니다. 먼저 작업을 저장하고 전송을 마치세요.
+
 ### 이미지 미리보기
 
 - 로컬·SSH 터미널에서 Codex 등의 이미지 파일 링크를 누르거나 SFTP 파일 탭에서
-  **미리보기**를 선택하면 이미지 탭이 열립니다.
+  **미리보기**를 선택하면 [이미지 탭](https://github.com/movingwoo/wterm/blob/v2.1.0/docs/connections.md#이미지-미리보기)이 열립니다.
 - 이미지 탭을 터미널 옆에 배치하고 휠이나 두 손가락으로 확대·축소할 수 있습니다.
-  연결의 시작 폴더 안에서 PNG·JPEG·GIF·WebP 파일을 지원합니다.
+  시작 폴더 안의 PNG·JPEG·GIF·WebP 파일을 지원합니다. 파일당 최대 20 MB, 2,400만 픽셀이며 원격 이미지에는 SFTP가 필요합니다.
 
 ### 세션 번호
 
 - 저장한 SSH·로컬 연결에서 **＋**로 셸을 열면 `#2`부터 가장 작은 빈 번호를 씁니다.
   실행 중인 셸은 번호를 유지하고, 사이드바 버튼에는 **세션 #2**처럼 표시됩니다.
-- 저장한 셸마다 새 ID를 발급합니다. 같은 번호를 다시 써도 이전 주소나 종료 요청이 새 셸에 영향을 주지 않습니다.
-  업데이트 후에는 연결 목록에서 셸을 다시 열고 필요한 경우 새 주소를 저장하세요.
+- 저장한 연결에서 셸을 시작할 때마다 [별도 ID](https://github.com/movingwoo/wterm/blob/v2.1.0/docs/connections.md#탭과-세션)를 발급합니다.
+  같은 번호를 다시 써도 이전 주소나 종료 요청이 새 셸에 영향을 주지 않습니다.
 
 ### 터미널
 
-- 브라우저 폭이 900px 이상인 태블릿에서 두 창을 좌우나 위아래로 나눌 수 있습니다.
+- 브라우저 폭이 900px 이상인 태블릿에서 [두 창을 좌우나 위아래로 나눌 수 있습니다](https://github.com/movingwoo/wterm/blob/v2.1.0/docs/connections.md#화면-분할).
   **이동**으로 열린 탭을 배치하고 경계선의 손잡이를 끌어 크기를 조절합니다.
 - xterm.js를 6.0.0으로, 화면 맞춤(Fit)과 검색(Search) 애드온을 각각 0.11.0과 0.16.0으로 업데이트했습니다.
 - 화면 크기에 따라 터미널의 마지막 행이 잘리거나 마지막 열이 스크롤바와 겹치던 문제를 고쳤습니다.
+- iPhone·iPad Safari에서 화면 키보드를 열면 터미널의 마지막 행과 키 바가 키보드에 가려지던 문제를 고쳤습니다.
+- 테마를 바꿔도 터미널에 남아 있는 세션 시작·종료 안내문이 새 배경에 맞는 색으로 표시됩니다.
 
-### 라이선스
+### 설치와 업데이트
 
-- W-Term의 라이선스를 MIT에서 GNU AGPL v3.0(`AGPL-3.0-only`)으로 변경했습니다.
+- **처음 설치**하려면 `wterm-2.1.0-linux.tar.gz` 또는 `wterm-2.1.0-macos.zip`과 `SHA256SUMS`를 내려받아
+  [설치 안내](https://github.com/movingwoo/wterm/blob/v2.1.0/README.md#설치)를 따라 주세요.
+- **2.0.1·2.0.2 배포판**은 W-Term 밖의 터미널에서 설치 폴더로 이동해
+  [`./update.sh`를 실행](https://github.com/movingwoo/wterm/blob/v2.1.0/docs/operations.md#업데이터)하세요.
+  로그인 설정, 기존 프로젝트와 저장한 연결은 유지됩니다.
+- **2.0.0 이하 배포판 또는 Git 설치본**은 [설치 방식별 업데이트 절차](https://github.com/movingwoo/wterm/blob/v2.1.0/docs/operations.md#기존-설치-업데이트)를 확인하세요.
+
+[2.0.2와 전체 변경 사항 비교](https://github.com/movingwoo/wterm/compare/v2.0.2...v2.1.0)
 
 ## [2.0.2] — 2026-12-26
 
@@ -163,7 +182,8 @@ ssh 원격 프로젝트, 자체 HTTPS(무중단 인증서 리로드), 부팅 자
 서버가 판정하는 토큰 만료와 즉시 로그아웃, CSP를 포함한 응답 헤더, 90일 감사 로그
 (터미널 내용은 남기지 않음), 선택적 유휴 세션 종료.
 
-[미출시]: https://github.com/movingwoo/wterm/compare/v2.0.2...main
+[미출시]: https://github.com/movingwoo/wterm/compare/v2.1.0...main
+[2.1.0]: https://github.com/movingwoo/wterm/releases/tag/v2.1.0
 [2.0.2]: https://github.com/movingwoo/wterm/releases/tag/v2.0.2
 [2.0.1]: https://github.com/movingwoo/wterm/releases/tag/v2.0.1
 [2.0.0]: https://github.com/movingwoo/wterm/releases/tag/v2.0.0

@@ -218,6 +218,13 @@ Authentication is a second lock behind the network boundary, not a substitute fo
 
 ## Verification
 
+For mobile layout changes, check the keyboard open and closed in Safari. When the keyboard
+overlays the page, `static/modules/key-bar.js` uses `visualViewport` to keep the key bar and
+last row visible. Preserve the PTY geometry during pinch zoom. Keep mobile login, terminal
+and search inputs at least 16px to prevent automatic zoom on focus.
+`tests/browser/scrollback.cjs` covers these layout rules and checks the contrast of existing
+session notices after a theme change. Keep those notices in the theme's ANSI 16 palette.
+
 For server changes, run at minimum:
 
 ```bash
