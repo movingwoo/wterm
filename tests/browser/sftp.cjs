@@ -1,10 +1,31 @@
 // 임시 OpenSSH 서버에서 실제 디렉터리와 브라우저가 저장한 파일을 비교한다.
 const assert = require("node:assert/strict");
+const viewport = require("./support/viewport.cjs");
 const fs = require("node:fs");
 const path = require("node:path");
 const { TEST_BASE, TEST_PWD, TEST_DIR, BROWSER = "webkit", BROWSER_PATH, SHOTS } = process.env;
 const remote = name => path.join(TEST_DIR, name);
 const local = name => path.join(path.dirname(TEST_DIR), name);
+
+async function checkRenameKeyboard(page, list) {
+  await list.locator("tbody tr.file .sftp-name").last().click();
+  await page.keyboard.press("F2");
+  const editor = list.locator(".sftp-rename");
+  await editor.fill("작성 중.txt");
+  await viewport(page, 411, 330);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const bounds = await list.boundingBox();
+  const header = await list.locator("th").first().boundingBox();
+  const input = await editor.boundingBox();
+  assert.ok(input.y >= header.y + header.height);
+  assert.ok(input.y + input.height <= bounds.y + bounds.height,
+    `rename bottom ${input.y + input.height}, list bottom ${bounds.y + bounds.height}`);
+  assert.ok(await editor.evaluate(el => el === document.activeElement));
+  assert.equal(await editor.inputValue(), "작성 중.txt");
+  await page.keyboard.press("Escape");
+  await editor.waitFor({state: "detached"});
+  await viewport(page);
+}
 
 async function check(page) {
   const errors = [];
@@ -333,6 +354,7 @@ async function checkTransfers({page, list, tools, footer, queue, button, ready, 
   await nameOf("child").waitFor();
   await button(tools, "상위 폴더");
   await ready();
+  await checkRenameKeyboard(page, list);
   await nameOf("existing.txt").click();
   assert.equal((await list.locator("tbody label").first().boundingBox()).height, 44);
   assert.ok(await tools.evaluate(el => el.scrollWidth <= el.clientWidth));

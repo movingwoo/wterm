@@ -1,6 +1,76 @@
 // 390px 터미널의 실제 스크롤 위치와 검색 결과에 그려진 색을 검사한다.
 const assert = require("node:assert/strict");
+const viewport = require("./support/viewport.cjs");
 const { TEST_BASE, TEST_PWD, BROWSER = "webkit", BROWSER_PATH } = process.env;
+
+async function checkKeyboard(page) {
+  // 화면 키보드가 레이아웃을 바꾸지 않고 보이는 영역만 줄이는 경우를 재현한다.
+  const rows = await page.evaluate(() => testTerm.rows);
+  const height = 460, top = 18;
+  await viewport(page, height, top);
+  await page.waitForFunction(before => testTerm.rows < before, rows);
+  const reduced = await page.evaluate(() => testTerm.rows);
+  const bar = await page.locator("#key-bar").boundingBox();
+  const screen = await page.locator(".xterm-screen").boundingBox();
+  assert.equal(bar.y + bar.height, top + height);
+  assert.ok(screen.y >= top && screen.y + screen.height <= bar.y);
+  const handle = await page.locator("#sidebar-toggle").boundingBox();
+  assert.equal(handle.y + handle.height / 2, top + height / 2);
+  await page.locator(".pane-search-btn").click();
+  await page.locator(".search-bar input").waitFor();
+  // iPhone Safari는 작은 입력란을 선택하면 페이지 전체를 확대한다.
+  for (const selector of ["#login-password", ".xterm-helper-textarea", ".search-bar input"]) {
+    const size = await page.locator(selector).evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+    assert.ok(size >= 16, `${selector} font size ${size}px`);
+  }
+  assert.deepEqual(await page.locator("#key-bar").boundingBox(), bar);
+  await page.keyboard.press("Escape");
+  await viewport(page, height / 2, top / 2, 2);
+  assert.deepEqual(await page.locator("#key-bar").boundingBox(), bar);
+  assert.equal(await page.evaluate(() => testTerm.rows), reduced);
+  // 확대를 유지한 채 키보드를 닫고 가로로 회전해도 이전 세로 위치가 남지 않는다.
+  await viewport(page, 411, 420);
+  await viewport(page, 411 / 1.1, 420, 1.1);
+  const portrait = page.viewportSize();
+  await viewport(page, portrait.height / 1.1, 0, 1.1);
+  const restored = await page.locator("#terminal-pane").boundingBox();
+  assert.equal(restored.y, 0);
+  assert.equal(restored.height, portrait.height);
+  await page.setViewportSize({width: portrait.height, height: portrait.width});
+  await viewport(page, portrait.width / 1.1, 0, 1.1);
+  const landscape = await page.locator("#terminal-pane").boundingBox();
+  assert.equal(landscape.y, 0);
+  assert.equal(landscape.height, portrait.width);
+  await page.setViewportSize(portrait);
+  await viewport(page);
+  await page.waitForFunction(before => testTerm.rows === before, rows);
+  assert.equal(await page.locator("#key-bar").evaluate(el => el.getBoundingClientRect().bottom), page.viewportSize().height);
+}
+
+async function checkNotice(page, text, initial) {
+  // 이미 버퍼에 기록된 안내문도 배경이 바뀌면 함께 바뀌어야 한다.
+  const row = page.locator(".xterm-rows > div").filter({hasText: text});
+  await row.waitFor();
+  const next = initial === "light" ? "dark" : "light";
+  for (const colorScheme of [initial, next, initial]) {
+    await page.emulateMedia({colorScheme});
+    await page.waitForFunction(scheme => matchMedia(`(prefers-color-scheme: ${scheme})`).matches &&
+      testTerm.options.theme.background ===
+      getComputedStyle(document.documentElement).getPropertyValue("--term-bg").trim(), colorScheme);
+    const ratio = await row.evaluate(line => {
+      function luminance(rgb) {
+        const [r, g, b] = rgb.match(/\d+/g).map(n => n / 255)
+          .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      }
+      const fg = luminance(getComputedStyle(line.firstElementChild).color);
+      const viewport = line.closest(".xterm").querySelector(".xterm-scrollable-element");
+      const bg = luminance(getComputedStyle(viewport).backgroundColor);
+      return (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    });
+    assert.ok(ratio >= 4.5, `${text} / ${colorScheme} contrast ${ratio.toFixed(2)}`);
+  }
+}
 
 async function checkScroll(page) {
   const screen = page.locator(".xterm-screen");
@@ -127,11 +197,17 @@ async function checkSearch(page) {
     await page.locator(".project").filter({hasText: "local"}).locator(".shell-row button").first().click();
     const rows = page.locator(".xterm-rows");
     await rows.filter({hasText: /[$%#] /}).waitFor();
+    await checkNotice(page, "[W-Term] 셸 세션", "light");
+    await checkKeyboard(page);
     await page.keyboard.insertText("for i in {1..150}; do echo row-$i; done; printf 'WT-%s-1\\nWT-%s-2\\n' MATCH MATCH");
     await page.keyboard.press("Enter");
     await rows.filter({hasText: "WT-MATCH-2"}).waitFor();
     await checkScroll(page);
     await checkSearch(page);
+    await page.evaluate(() => testTerm.focus());
+    await page.keyboard.insertText("true; exit");
+    await page.keyboard.press("Enter");
+    await checkNotice(page, "[W-Term] 세션이 종료", "dark");
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

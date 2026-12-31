@@ -59,6 +59,12 @@ export function installTerminalSelection(term, mac, openImage) {
   installImageTap(term, openImage, events.signal);
   let pendingDrag;
   let pendingClick;
+  let deferredFit;
+
+  function resumeFit() {
+    deferredFit?.();
+    deferredFit = null;
+  }
 
   function tracksMouse() {
     return term.buffer.active.type === "alternate" &&
@@ -69,6 +75,7 @@ export function installTerminalSelection(term, mac, openImage) {
     if (!pendingClick) return;
     clearTimeout(pendingClick.timer);
     pendingClick = null;
+    resumeFit();
   }
 
   function cancelGesture() {
@@ -126,6 +133,7 @@ export function installTerminalSelection(term, mac, openImage) {
     term.focus();
     pendingDrag?.abort();
     pendingDrag = new AbortController();
+    pendingDrag.signal.addEventListener("abort", resumeFit, { once: true });
     const options = { capture: true, signal: pendingDrag.signal };
     // 누른 곳부터 선택하도록 첫 이동에서 원래 좌표의 mousedown을 넘긴다.
     function startSelection() {
@@ -165,9 +173,19 @@ export function installTerminalSelection(term, mac, openImage) {
       event.stopImmediatePropagation();
     }
   }, capture);
-  return () => {
-    cancelGesture();
-    events.abort();
+  return {
+    // xterm은 현재 행 수를 넘는 클릭을 마지막 행으로 제한한다. 클릭 판정이
+    // 끝나면 다음 프레임에서 최신 크기로 한 번만 맞춘다.
+    deferFit(scheduleFit) {
+      if (!pendingClick && (!pendingDrag || pendingDrag.signal.aborted)) return false;
+      deferredFit = scheduleFit;
+      return true;
+    },
+    dispose() {
+      deferredFit = null;
+      cancelGesture();
+      events.abort();
+    },
   };
 }
 

@@ -1,7 +1,6 @@
 # W-Term
 
 브라우저에서 로컬 셸과 SSH 터미널을 열고 SFTP로 원격 파일을 관리하는 개인용 웹 터미널입니다.  
-브라우저 폭이 900px 이상이면 [화면을 분할](docs/connections.md#화면-분할)해 데스크톱에서는 최대 네 창, 태블릿에서는 두 창을 함께 볼 수 있습니다.
 
 **W-Term은 실행 계정의 권한으로 명령을 실행합니다.**  
 다른 기기에서는 [내부망이나 VPN](docs/security.md)에서만 [HTTPS 리버스 프록시](docs/reverse-proxy.md)를 통해 접속하세요.
@@ -11,7 +10,7 @@
 ## 설치
 
 Linux 또는 macOS에 [uv](https://docs.astral.sh/uv/getting-started/installation/)를 준비합니다.  
-[최신 릴리즈](https://github.com/movingwoo/wterm/releases/latest)에서 `SHA256SUMS`와 운영체제에 맞는 파일을 내려받습니다
+[최신 릴리즈](https://github.com/movingwoo/wterm/releases/latest)에서 `SHA256SUMS`와 운영체제에 맞는 파일을 내려받습니다.
 
 **Linux**
 

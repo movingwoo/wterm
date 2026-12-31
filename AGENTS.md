@@ -208,6 +208,7 @@ Authentication is a second lock behind the network boundary, not a substitute fo
 
 ## Development rules
 
+- **Write pull request titles and descriptions in English.** This applies to release PRs and edits to existing PRs as well.
 - macOS and Linux are both supported targets. The server code is plain POSIX (`pty`, `fcntl`, `termios`, `os.killpg`) and must stay that way — no `/proc`, no `launchctl`, no Darwin-only syscalls in `server/`. Platform differences belong in `scripts/`, branched on `uname -s`. Only macOS has been exercised in production so far. CI covers the Ubuntu test suite and systemd service lifecycle. Boot after a real restart and other Linux distributions still need manual verification.
 - Preserve legacy `shell=1` and `agent=shell` URLs. Never redirect a retired agent or a conversation link to a shell.
 - Do not edit `static/vendor/` or introduce a frontend build pipeline without an explicit requirement.
@@ -217,6 +218,13 @@ Authentication is a second lock behind the network boundary, not a substitute fo
 - The running server does not auto-reload. Code changes require a deliberate restart before they become active.
 
 ## Verification
+
+For mobile layout changes, check the keyboard open and closed in Safari. When the keyboard
+overlays the page, `static/modules/key-bar.js` uses `visualViewport` to keep the key bar and
+last row visible. Preserve the PTY geometry during pinch zoom. Keep mobile login, terminal
+and search inputs at least 16px to prevent automatic zoom on focus.
+`tests/browser/scrollback.cjs` covers these layout rules and checks the contrast of existing
+session notices after a theme change. Keep those notices in the theme's ANSI 16 palette.
 
 For server changes, run at minimum:
 

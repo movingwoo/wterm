@@ -130,6 +130,7 @@ xterm.js를 업데이트할 때 [이미지 브라우저 검사](../tests/browser
 `uv`와 Node.js가 필요합니다. SSH 통합 검사에는 `sshd`, `ssh`, `ssh-keygen`,
 `ssh-agent`, `ssh-add`를 준비하세요. pytest는 저장소 사본에 임시 설정과 키를 만들고
 루프백에서 W-Term과 테스트용 SSH 서버를 실행합니다.
+기존 가상환경에서 `import ssl`이 실패하면 [실행 환경 점검](operations.md#증상별-점검)부터 진행하세요.
 
 ```bash
 uv pip install --python .venv/bin/python -r requirements.txt -r requirements-dev.txt
@@ -183,6 +184,10 @@ Chromium·WebKit·Firefox로 확인합니다. 실행 파일을 직접 지정하�
 경계선은 Chromium에서 터치 입력으로, WebKit과 Firefox에서 마우스로 끕니다.
 [스크롤백 검사](../tests/browser/scrollback.cjs)는 터치 이동 후 버퍼 위치와 검색 결과의 실제 배경색을 확인합니다.
 스와이프는 Chromium에서 브라우저 입력으로, WebKit과 Firefox에서는 합성 DOM 이벤트로 재현합니다.
+화면 키보드가 열린 상황은 `visualViewport`의 높이와 위쪽 위치를 바꿔 재현합니다.
+키 바와 마지막 행이 보이고, 페이지 확대 중에는 행 수가 유지되며 키보드를 닫으면 원래 행 수로 돌아오는지 확인합니다.
+세션 시작·종료 안내문은 ANSI 16색 중에서 테마별 배경과 구분되는 색을 사용합니다.
+검사 중 시스템 테마를 양방향으로 바꾸고, 이미 표시된 안내문과 터미널 배경의 실제 대비가 4.5:1 이상인지 확인합니다.
 
 ```bash
 npm install --prefix run/browser-tools --no-audit --no-fund playwright@1.63.0

@@ -13,6 +13,32 @@ const BAR_KEYS = [
   ["^C", "\x03", "Ctrl-C (인터럽트)"],
 ];
 
+// Safari는 화면 키보드가 열려도 100dvh를 그대로 두고 보이는 영역만 줄인다.
+// 터미널 더미의 ResizeObserver가 바뀐 높이에 맞춰 PTY도 조절한다.
+function trackViewport(mobileLayout) {
+  const viewport = window.visualViewport;
+  if (!viewport) return;
+  const style = document.documentElement.style;
+  function sync() {
+    // 확대 중에 키보드를 닫아도 이전 높이와 스크롤 위치를 해제한다.
+    const visibleHeight = Math.round(viewport.height * viewport.scale);
+    if (!mobileLayout.matches || !visibleHeight || visibleHeight >= window.innerHeight) {
+      style.removeProperty("--visible-height");
+      style.removeProperty("--visible-top");
+      return;
+    }
+    // 두 손가락으로 페이지 자체를 확대하는 동안에는 셸의 행 수를 유지한다.
+    if (viewport.scale !== 1) return;
+    const top = Math.max(0, Math.min(viewport.offsetTop, window.innerHeight - viewport.height));
+    style.setProperty("--visible-height", viewport.height + "px");
+    style.setProperty("--visible-top", top + "px");
+  }
+  viewport.addEventListener("resize", sync);
+  viewport.addEventListener("scroll", sync);
+  mobileLayout.addEventListener("change", sync);
+  sync();
+}
+
 export function createKeyBar({
   root,
   mobileLayout,
@@ -21,6 +47,7 @@ export function createKeyBar({
   sendJson,
   scheduleFit,
 }) {
+  trackViewport(mobileLayout);
   const storageKey = "wterm.terminal.fontSize";
   let fontSizePinned = false;
   let fontSize = mobileLayout.matches ? 16 : 14;
