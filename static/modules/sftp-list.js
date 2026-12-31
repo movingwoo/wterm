@@ -230,7 +230,13 @@ export function createFileList(host, { note, navigate, change, upload, download,
     input.value = item.name;
     name.hidden = true;
     name.after(input);
+    // 포커스 뒤 화면 키보드가 열리면 목록이 줄어든 뒤에도 편집 행을 보이게 한다.
+    const observer = new ResizeObserver(() => {
+      if (document.activeElement === input) row.scrollIntoView({block: "nearest"});
+    });
+    observer.observe(list);
     function finish() {
+      observer.disconnect();
       input.onblur = null;
       input.remove();
       name.hidden = false;
