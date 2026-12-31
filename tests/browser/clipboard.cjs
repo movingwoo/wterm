@@ -1,6 +1,43 @@
 // 실제 클립보드를 건드리지 않고 브라우저가 복사할 값과 터미널이 보낼 입력을 검사한다.
 const assert = require("node:assert/strict");
+const viewport = require("./support/viewport.cjs");
 const { BROWSER = "webkit", BROWSER_PATH, TEST_BASE, TEST_PWD } = process.env;
+
+async function checkKeyboardClick(page) {
+  // 단일 클릭을 기다리는 동안 키보드가 30행을 가려도 원래 좌표로 눌렀다 떼야 한다.
+  await page.waitForFunction(() => testTerm.rows >= 30);
+  const {x, y} = await page.evaluate(() => {
+    const box = testTerm.element.querySelector(".xterm-screen").getBoundingClientRect();
+    return {x: box.left + box.width * 5.5 / testTerm.cols, y: box.top + box.height * 29.5 / testTerm.rows};
+  });
+  await page.mouse.move(x, y);
+  await page.evaluate(() => {
+    window.sent = "";
+    testTerm.onResize(() => { window.sentAtResize ??= window.sent; });
+  });
+  await page.mouse.click(x, y);
+  await page.clock.fastForward(200);
+  await viewport(page, 411);
+  await page.waitForFunction(() => testTerm.rows < 30 && window.sent.endsWith("m"));
+  const click = "\x1b[<0;6;30M\x1b[<0;6;30m";
+  assert.equal(await page.evaluate(() => window.sent), click);
+  assert.equal(await page.evaluate(() => window.sentAtResize), click);
+  await viewport(page);
+  await page.waitForFunction(() => testTerm.rows >= 30);
+
+  // 누르고 있는 동안에도 같은 좌표를 유지하고, 포커스를 잃으면 크기만 맞춘다.
+  await page.evaluate(() => { window.sent = ""; });
+  await page.mouse.down();
+  await viewport(page, 411);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.ok(await page.evaluate(() => testTerm.rows >= 30));
+  await page.mouse.up();
+  await page.evaluate(() => testTerm.blur());
+  await page.waitForFunction(() => testTerm.rows < 30);
+  await page.clock.fastForward(600);
+  assert.equal(await page.evaluate(() => window.sent), "");
+  await viewport(page);
+}
 
 async function check(browser, platform) {
   const mac = platform === "MacIntel";
@@ -186,6 +223,7 @@ async function check(browser, platform) {
   await page.locator(".copy-selected").click();
   assert.equal(await page.evaluate(() => window.copiedText), "테스트");
   assert.equal(await field.inputValue(), "");
+  if (mac) await checkKeyboardClick(page);
   assert.deepEqual(errors, []);
   const ended = await page.request.post(TEST_BASE + "/api/session/end?project=local", {
     headers: {Origin: TEST_BASE},

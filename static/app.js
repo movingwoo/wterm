@@ -219,7 +219,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     if (!tab.term) return;
     if (!tab.hostEl.clientWidth || !tab.hostEl.clientHeight) return;
     const { cols, rows } = tab.term;
-    tab.fitAddon.fit();
+    if (!tab.selection?.deferFit(scheduleFit)) tab.fitAddon.fit();
     if (tab.needsRefresh) {
       // 옮긴 직후 한 번은 다시 그린다. 폭이 달라진 상자로 옮겨왔는데 fit이
       // 같은 열 수를 내놓으면 xterm은 리사이즈가 없었다고 보고 다시 그리지 않는다.
@@ -1058,7 +1058,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     term?.open(hostEl);
     if (term) {
       tab.ime = installWebkitIme(term);
-      tab.disposeSelection = installTerminalSelection(term, IS_MAC, path => openImage(tab, path));
+      tab.selection = installTerminalSelection(term, IS_MAC, path => openImage(tab, path));
     }
     setTabStatus(tab, "disconnected", "연결 안 됨");
     if (agent === "sftp") {
@@ -1087,7 +1087,7 @@ import { createPaneDock } from "./modules/pane-dock.js";
     setImageChannel(tab, null);
     tab.files?.dispose();
     tab.ime?.dispose();
-    tab.disposeSelection?.();
+    tab.selection?.dispose();
     tab.term?.dispose();
     tab.el.remove();
     tab.hostEl.remove();
